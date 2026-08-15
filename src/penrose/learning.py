@@ -6,10 +6,14 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Iterable
+from typing import TYPE_CHECKING, Iterable
 
 from . import brain_connect, config
+
+if TYPE_CHECKING:
+    from .runtime import RuntimeContext
 from .brain_connect import Record
+from .decisions_io import latest_live_decisions
 from .strategy_family import normalize_strategy_family
 
 
@@ -37,18 +41,41 @@ def _read_jsonl(path: Path) -> list[dict]:
     return rows
 
 
-def _analysis_by_claim(path: Path) -> dict[str, dict]:
+def _analysis_by_claim(path: Path, corpus_epoch_id: str | None = None) -> dict[str, dict]:
     rows = _read_jsonl(path)
     out: dict[str, dict] = {}
     for row in rows:
+        if corpus_epoch_id is not None and row.get("corpus_epoch_id") != corpus_epoch_id:
+            continue
         claim_id = str(row.get("claim_id") or "")
         if claim_id:
             out[claim_id] = row
     return out
 
 
-def _record_from_decision(row: dict, supplement: dict | None = None) -> Record:
+def _safe_cohort_index(
+    decisions_path: Path | None,
+    analysis_path: Path | None,
+    *,
+    context: "RuntimeContext | None" = None,
+) -> dict[str, dict]:
+    """claim_id -> {"cohort_id", "source_id"}, fail-soft: an evidence-cards join failure must
+    never break decision-record loading (a caller-facing advisory join, not a gate).
+
+    ``context`` is threaded to the evidence-cards join so a rebuild against a non-default
+    root reads that root's ledger/specs/concepts, not the process-global ones (W6E isolation)."""
+    try:
+        from .evidence_cards import claim_cohort_index
+        return claim_cohort_index(
+            decisions_path=decisions_path, analysis_path=analysis_path, context=context)
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def _record_from_decision(row: dict, supplement: dict | None = None,
+                          cohort_info: dict | None = None) -> Record:
     sup = supplement or {}
+    cohort_info = cohort_info or {}
     metrics = row.get("metrics") if isinstance(row.get("metrics"), dict) else {}
     if not metrics and isinstance(sup.get("metrics"), dict):
         metrics = sup.get("metrics") or {}
@@ -93,28 +120,60 @@ def _record_from_decision(row: dict, supplement: dict | None = None) -> Record:
         synthetic=bool(row.get("synthetic") or sup.get("synthetic")),
         claim_id=claim_id or str(row.get("decision_id") or ""),
         strategy_family=strategy_family,
+        cohort_id=cohort_info.get("cohort_id"),
+        source_id=cohort_info.get("source_id"),
     )
 
 
 def load_decision_records(
     decisions_path: str | Path | None = None,
     analysis_path: str | Path | None = None,
+    *,
+    include_superseded: bool = False,
+    corpus_epoch_id: str | None = None,
+    context: "RuntimeContext | None" = None,
 ) -> list[Record]:
     """Load the already-recorded decisions corpus as advisory Records.
 
     Missing or corrupt inputs fail open as ``[]``. This reads only historical
     ledgers and has no path to the confirmation reserve or verdict pipeline.
+
+    Default is LATEST-LIVE ONLY (W1, learning-integrity work order): decisions.jsonl is
+    append-only and a later physical row can reuse an earlier row's ``decision_id`` either
+    to re-verdict it or to mark it ``superseded`` (see ``decisions_io.latest_live_decisions``
+    and ``pipeline/run.py::_supersede_decision_rows``). Every aggregation/learning consumer
+    of this function (distillation, contrastive observations) must not see dead/superseded
+    rows as live evidence. Pass ``include_superseded=True`` for the raw full-history view
+    (an escape hatch for an archival/audit caller that genuinely needs Records over the
+    whole ledger, not just the current state per identity -- no caller in this codebase
+    needs it today).
     """
     dpath = Path(decisions_path) if decisions_path is not None else config.DECISIONS_LOG
     apath = Path(analysis_path) if analysis_path is not None else config.ANALYSIS_INDEX
-    decisions = _read_jsonl(dpath)
+    decisions = _read_jsonl(dpath) if include_superseded else latest_live_decisions(dpath)
+    if corpus_epoch_id is not None:
+        # Epoch selection belongs at the canonical latest-live boundary.  Do
+        # not let a prior epoch's decision or a legacy un-stamped row feed a
+        # rebuilt epoch's advisory proposals.
+        decisions = [
+            row for row in decisions
+            if row.get("corpus_epoch_id") == corpus_epoch_id
+        ]
     if not decisions:
         return []
-    supplements = _analysis_by_claim(apath)
+    from . import evidence_cards
+
+    supplements = _analysis_by_claim(apath, corpus_epoch_id)
+    cohort_idx = _safe_cohort_index(dpath, apath, context=context)
     records = []
     for row in decisions:
+        if evidence_cards.new_schema_nonadjudicable(row):
+            continue
+        if row.get("verdict") == "duplicate":
+            continue
         claim_id = str(row.get("claim_id") or "")
-        records.append(_record_from_decision(row, supplements.get(claim_id)))
+        records.append(_record_from_decision(
+            row, supplements.get(claim_id), cohort_idx.get(claim_id)))
     return records
 
 
@@ -143,7 +202,9 @@ def distill_principles(
     *,
     decisions_path: str | Path | None = None,
     analysis_path: str | Path | None = None,
-    current_year: int = 2026,
+    current_year: int | None = None,
+    min_kills: int | None = None,
+    evidence_through: str | int | None = None,
 ) -> list[dict]:
     """Distill cross-run advisory principle proposals from the full corpus.
 
@@ -161,13 +222,21 @@ def distill_principles(
         for p in brain_connect.propose_principles(
             recs,
             current_year=current_year,
-            min_kills=_principle_min_kills(),
+            min_kills=_principle_min_kills() if min_kills is None else min_kills,
             half_life_years=config.CORPUS_HALF_LIFE_YEARS,
+            evidence_through=evidence_through,
         )
     ]
 
 
-def persist_distilled_proposals(decisions_path: str | Path | None = None) -> dict:
+def persist_distilled_proposals(
+    decisions_path: str | Path | None = None,
+    *,
+    analysis_path: str | Path | None = None,
+    corpus_epoch_id: str | None = None,
+    proposals_path: str | Path | None = None,
+    context: "RuntimeContext | None" = None,
+) -> dict:
     """Distill cross-run proposals and PERSIST them to the propose-only store (status: proposed).
 
     P9-safe: never writes the approved brain / principles.jsonl. Shared by the ``penrose distill`` CLI and
@@ -176,17 +245,52 @@ def persist_distilled_proposals(decisions_path: str | Path | None = None) -> dic
     (a transient read failure, not a genuine empty corpus), the store is PRESERVED, not purged.
     """
     from .proposals import write_proposals, read_proposals
-    recs = load_decision_records(decisions_path)
+    recs = load_decision_records(
+        decisions_path,
+        analysis_path,
+        corpus_epoch_id=corpus_epoch_id,
+        context=context,
+    )
     rows = distill_principles(recs)
+    if corpus_epoch_id is not None:
+        rows = [dict(row, corpus_epoch_id=corpus_epoch_id) for row in rows]
     dpath = Path(decisions_path) if decisions_path is not None else getattr(config, "DECISIONS_LOG", None)
     corpus_unreadable = bool(
         dpath is not None and dpath.exists() and dpath.stat().st_size > 0 and not recs)
     if corpus_unreadable:
-        stored = read_proposals()
+        stored = read_proposals(proposals_path)
         return {"distilled": rows, "stored": len(stored), "status": "proposed",
                 "warning": "decisions corpus present but unreadable; distilled proposals preserved (not purged)"}
-    stored = write_proposals(rows, source="distilled", replace_source=True)
+    stored = write_proposals(
+        rows,
+        path=proposals_path,
+        source="distilled",
+        replace_source=True,
+    )
     return {"distilled": rows, "stored": len(stored), "status": "proposed"}
+
+
+def distill_contrastive_observations(
+    records: Iterable[Record] | None = None,
+    *,
+    decisions_path: str | Path | None = None,
+    analysis_path: str | Path | None = None,
+    current_year: int | None = None,
+) -> list[dict]:
+    """Distill descriptive kill/non-kill observations for the human-facing surface.
+
+    These rows are not principle proposals and never write approved principle storage.
+    """
+    recs = list(records) if records is not None else load_decision_records(decisions_path, analysis_path)
+    if not recs:
+        return []
+    out = []
+    for row in brain_connect.propose_contrastive_observations(recs, current_year=current_year):
+        proposal = dict(row)
+        proposal["source"] = "distilled-contrastive-observation"
+        proposal["status"] = "observed"
+        out.append(proposal)
+    return out
 
 
 def distill_contrastive_principles(
@@ -194,19 +298,12 @@ def distill_contrastive_principles(
     *,
     decisions_path: str | Path | None = None,
     analysis_path: str | Path | None = None,
-    current_year: int = 2026,
+    current_year: int | None = None,
 ) -> list[dict]:
-    """Distill survivor-vs-kill boundary principle proposals from the corpus.
-
-    Proposed rows only; this never writes approved principle storage.
-    """
-    recs = list(records) if records is not None else load_decision_records(decisions_path, analysis_path)
-    if not recs:
-        return []
-    out = []
-    for row in brain_connect.propose_contrastive_principles(recs, current_year=current_year):
-        proposal = dict(row)
-        proposal["source"] = "distilled-contrastive"
-        proposal["status"] = "proposed"
-        out.append(proposal)
-    return out
+    """Compatibility alias; returned rows are descriptive contrastive observations."""
+    return distill_contrastive_observations(
+        records,
+        decisions_path=decisions_path,
+        analysis_path=analysis_path,
+        current_year=current_year,
+    )

@@ -6,10 +6,18 @@ from typing import Any
 
 import pandas as pd
 
+from .. import semantics
+from ..data_access import (
+    DataAccessAuthority,
+    active_data_access,
+    authorized_datetime_mask,
+    reseal_authorized_datetimes,
+)
+from ..failures import DataUnavailable
 from .panel import Panel
 
 
-class PanelDataUnavailable(RuntimeError):
+class PanelDataUnavailable(DataUnavailable):
     """Raised for declared panel data that cannot be loaded."""
 
 
@@ -19,22 +27,27 @@ _ENTITY_COLUMNS = ("entity", "asset", "ticker", "symbol", "permno", "id")
 _VALUE_COLUMNS = ("value", "return", "returns", "characteristic", "signal")
 
 
-def load_cross_sectional_sort_panels(spec: dict, data_dir) -> tuple[Panel, Panel]:
+def load_cross_sectional_sort_panels(spec: dict, data_dir, *,
+                                     access: DataAccessAuthority | None = None) -> tuple[Panel, Panel]:
     """Load the returns and characteristic panels declared by a sort spec."""
     inputs = spec.get("panel_inputs") if isinstance(spec, dict) else None
     if not isinstance(inputs, dict):
         raise PanelDataUnavailable("data_unavailable: panel_inputs.returns, panel_inputs.characteristic")
-    returns = load_panel_input(inputs.get("returns"), data_dir, role="returns", kind="return")
+    authority = active_data_access(access)
+    returns = load_panel_input(inputs.get("returns"), data_dir, role="returns", kind="return",
+                               access=authority)
     characteristic = load_panel_input(
         inputs.get("characteristic"),
         data_dir,
         role="characteristic",
         kind="characteristic",
+        access=authority,
     )
     return returns, characteristic
 
 
-def load_panel_input(declaration: Any, data_dir, *, role: str, kind: str) -> Panel:
+def load_panel_input(declaration: Any, data_dir, *, role: str, kind: str,
+                     access: DataAccessAuthority | None = None) -> Panel:
     """Build a ``Panel`` from one declared CSV/parquet/json table.
 
     Declarations may be a string path/table or a dict with ``path``/``table`` plus
@@ -43,7 +56,7 @@ def load_panel_input(declaration: Any, data_dir, *, role: str, kind: str) -> Pan
     use date/entity/value columns.
     """
     cfg = _panel_cfg(declaration)
-    path = _declared_path(cfg, data_dir)
+    path = semantics.resolve_declared_path(cfg, data_dir, _PATH_KEYS)
     if path is None:
         raise PanelDataUnavailable(f"data_unavailable: panel_inputs.{role}")
     if not path.exists():
@@ -57,7 +70,7 @@ def load_panel_input(declaration: Any, data_dir, *, role: str, kind: str) -> Pan
         provenance = str(cfg.get("provenance") or f"panel_table:{path}")
         if kind == "return":
             provenance += "; survivorship=corrected"
-        return Panel(
+        panel = Panel(
             name=name,
             data=data,
             provenance=provenance,
@@ -65,12 +78,19 @@ def load_panel_input(declaration: Any, data_dir, *, role: str, kind: str) -> Pan
             unit=str(cfg.get("unit") or ("return" if kind == "return" else "")),
             note=str(cfg.get("note") or "declared panel input"),
         )
+        authority = active_data_access(access)
+        clipped = panel.data.loc[authorized_datetime_mask(panel.data.index, authority)].copy()
+        panel = Panel(panel.name, clipped, panel.provenance, panel.kind, panel.unit, panel.note)
+        reseal_authorized_datetimes(panel.data.index, authority, label=f"panel {panel.name!r}")
+        return panel
     except PanelDataUnavailable:
         raise
-    except Exception as exc:  # noqa: BLE001
+    except (ImportError, KeyError, OSError, TypeError, ValueError) as exc:
         raise PanelDataUnavailable(
-            f"data_unavailable: panel_inputs.{role} {path}: {type(exc).__name__}: {exc}"
-        ) from None
+            f"data_unavailable: panel_inputs.{role}",
+            audit_detail={"path": path, "error": exc},
+            cause=exc,
+        ) from exc
 
 
 def _panel_cfg(declaration: Any) -> dict:
@@ -79,20 +99,6 @@ def _panel_cfg(declaration: Any) -> dict:
     if declaration:
         return {"path": str(declaration)}
     return {}
-
-
-def _declared_path(cfg: dict, data_dir) -> Path | None:
-    raw = None
-    for key in _PATH_KEYS:
-        if cfg.get(key):
-            raw = cfg.get(key)
-            break
-    if raw is None:
-        return None
-    path = Path(str(raw)).expanduser()
-    if not path.is_absolute():
-        path = Path(data_dir) / path
-    return path
 
 
 def _read_table(path: Path) -> pd.DataFrame:

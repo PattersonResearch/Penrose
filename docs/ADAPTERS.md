@@ -2,7 +2,7 @@
 
 Penrose refers claims against real data, but it never reads a raw vendor format directly. A **data
 adapter** is a small translator: it fetches data from some source and hands it back in one of Penrose's
-standard **contracts**. Adapters are the seam where new data sources plug in — contributions welcome.
+standard **contracts**. Adapters are the seam where new data sources plug in - contributions welcome.
 
 ## The four contracts
 
@@ -47,7 +47,7 @@ Adapters live in `src/penrose/data/vendors/` (e.g. `stooq`, `polygon`, `tiingo`,
   field must not leak information available only after the market closes.
 - **Deterministic.** No wall-clock dependence, no unseeded randomness, stable ordering.
 - **Fail gracefully.** Missing keys, empty pulls, and degenerate inputs return a clear message or
-  `Unavailable` — never a raw traceback.
+  `Unavailable` - never a raw traceback.
 - **Keyless where possible; document any key.** Several adapters (Stooq, SEC EDGAR, Ken French) need no
   key; those that do fail with a clear message when it's unset.
 - **Test it.** Ship deterministic tests, including a look-ahead-rejection test, and keep
@@ -70,5 +70,5 @@ Adapters live in `src/penrose/data/vendors/` (e.g. `stooq`, `polygon`, `tiingo`,
 - Forecast-skill claim type over model-forecast and target `Series`:
   `src/penrose/pipeline/forecast_skill.py`.
 
-Adapters are referee inputs for faithfully reconstructing what a claim describes — they are **not**
+Adapters are referee inputs for faithfully reconstructing what a claim describes - they are **not**
 signal generators and assert no edge.

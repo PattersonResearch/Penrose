@@ -14,7 +14,8 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from . import __version__, config
+from . import __version__, config, storage
+from .corpus_epoch_meta import stamp_epoch
 
 SCHEMA_VERSION = 1
 KILL_RECORD_REQUIRED = {
@@ -52,6 +53,8 @@ GATE_CONFIG_KEYS = (
     "ROBUSTNESS_GATES",
     "REGIME_ADHERENCE_MIN",
     "COST_SENSITIVITY_GATE",
+    "AVAILABILITY_SCREEN",
+    "LEAST_LIQUIDITY_ROBUSTNESS",
     "TAIL_RISK_GATE",
     "COST_PROVENANCE",
     "FIDELITY_CHECK",
@@ -228,7 +231,7 @@ def sign_receipt(receipt: dict, private_key_pem: str | bytes | None) -> dict:
         return out
     try:
         from cryptography.hazmat.primitives import hashes, serialization
-        from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa
+        from cryptography.hazmat.primitives.asymmetric import ec, ed25519, padding, rsa
     except Exception:  # noqa: BLE001
         out["signature_note"] = "cryptography unavailable; receipt left unsigned"
         return out
@@ -238,7 +241,10 @@ def sign_receipt(receipt: dict, private_key_pem: str | bytes | None) -> dict:
             password=None,
         )
         payload = str(out.get("receipt_hash", "")).encode("ascii")
-        if isinstance(key, rsa.RSAPrivateKey):
+        if isinstance(key, ed25519.Ed25519PrivateKey):
+            sig = key.sign(payload)
+            alg = "ed25519"
+        elif isinstance(key, rsa.RSAPrivateKey):
             sig = key.sign(payload, padding.PKCS1v15(), hashes.SHA256())
             alg = "rsa-pkcs1v15-sha256"
         elif isinstance(key, ec.EllipticCurvePrivateKey):
@@ -261,23 +267,28 @@ def sign_receipt(receipt: dict, private_key_pem: str | bytes | None) -> dict:
     return out
 
 
-def _verify_signature(receipt: dict) -> tuple[bool, str]:
+def _verify_signature_against_key(
+    receipt: dict,
+    public_key_pem: str,
+    *,
+    crypto_unavailable_ok: bool,
+) -> tuple[bool, str]:
+    """Verify a present receipt signature with one explicitly selected key."""
     signature = receipt.get("signature")
-    public_key_pem = receipt.get("public_key_pem")
-    if not signature:
-        return True, "unsigned"
-    if not public_key_pem:
-        return False, "missing_public_key"
     try:
         from cryptography.hazmat.primitives import hashes, serialization
-        from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa
+        from cryptography.hazmat.primitives.asymmetric import ec, ed25519, padding, rsa
     except Exception:  # noqa: BLE001
-        return True, "signature_present_but_cryptography_unavailable"
+        return crypto_unavailable_ok, "signature_present_but_cryptography_unavailable"
     try:
         key = serialization.load_pem_public_key(str(public_key_pem).encode("utf-8"))
         payload = str(receipt.get("receipt_hash", "")).encode("ascii")
         sig = bytes.fromhex(str(signature))
-        if isinstance(key, rsa.RSAPublicKey):
+        if isinstance(key, ed25519.Ed25519PublicKey):
+            if receipt.get("signature_alg") != "ed25519":
+                return False, "signature_algorithm_mismatch"
+            key.verify(sig, payload)
+        elif isinstance(key, rsa.RSAPublicKey):
             key.verify(sig, payload, padding.PKCS1v15(), hashes.SHA256())
         elif isinstance(key, ec.EllipticCurvePublicKey):
             key.verify(sig, payload, ec.ECDSA(hashes.SHA256()))
@@ -286,6 +297,33 @@ def _verify_signature(receipt: dict) -> tuple[bool, str]:
         return True, "signature_ok"
     except Exception:  # noqa: BLE001
         return False, "signature_invalid"
+
+
+def _verify_signature(receipt: dict) -> tuple[bool, str]:
+    signature = receipt.get("signature")
+    public_key_pem = receipt.get("public_key_pem")
+    if not signature:
+        return True, "unsigned"
+    if not public_key_pem:
+        return False, "missing_public_key"
+    return _verify_signature_against_key(
+        receipt,
+        public_key_pem,
+        crypto_unavailable_ok=True,
+    )
+
+
+def _verify_signature_with_key(receipt: dict, public_key_pem: str) -> tuple[bool, str]:
+    """Fail closed unless ``receipt`` is cryptographically signed by ``public_key_pem``."""
+    if not receipt.get("signature"):
+        return False, "unsigned"
+    if not public_key_pem:
+        return False, "missing_public_key"
+    return _verify_signature_against_key(
+        receipt,
+        public_key_pem,
+        crypto_unavailable_ok=False,
+    )
 
 
 def data_footprint_from_row(row: dict) -> dict:
@@ -390,7 +428,12 @@ def _commons_contributor() -> str:
 
 
 def kill_record_from_row(row: dict, *, anonymize: bool = False) -> dict:
-    if str(row.get("verdict") or "") != "kill":
+    from . import evidence_cards
+
+    if evidence_cards.new_schema_nonadjudicable(row):
+        raise ValueError("row is not adjudicable commons evidence")
+    verdict = str(row.get("verdict") or "")
+    if verdict != "kill":
         raise ValueError("commons share exports only kill verdicts")
     spec = _read_spec_for_claim(row)
     decision = {
@@ -428,13 +471,24 @@ def export_kill_records(out_dir: str | Path, *, anonymize: bool = False) -> dict
     out.mkdir(parents=True, exist_ok=True)
     rows = _read_jsonl(Path(config.ANALYSIS_INDEX))
     if not rows:
-        rows = _read_jsonl(Path(config.DECISIONS_LOG))
+        # W1 (learning-integrity work order): this is a decisions.jsonl AGGREGATION consumer
+        # (it summarizes/exports kill evidence for the commons), so it must see the latest-live
+        # state per identity only -- a claim killed once and later superseded by a fresh
+        # re-verdict must not still be exported as a live kill record.
+        from .decisions_io import latest_live_decisions
+        rows = latest_live_decisions(Path(config.DECISIONS_LOG))
     exported = 0
     skipped_non_kill = 0
     invalid = 0
     files: list[str] = []
+    from . import evidence_cards
+
     for row in rows:
-        if str(row.get("verdict") or "") != "kill":
+        if evidence_cards.new_schema_nonadjudicable(row):
+            skipped_non_kill += 1
+            continue
+        verdict = str(row.get("verdict") or "")
+        if verdict != "kill":
             skipped_non_kill += 1
             continue
         try:
@@ -563,9 +617,11 @@ def advisory_concept_from_record(record: dict) -> dict:
 
 
 def _append_jsonl(path: Path, row: dict) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a") as f:
-        f.write(json.dumps(row, sort_keys=True, default=str) + "\n")
+    storage.locked_append(
+        path,
+        serialized=json.dumps(row, sort_keys=True, default=str) + "\n",
+        require_clean_jsonl_tail=True,
+    )
 
 
 def _opportunistic_merkle_mismatches(
@@ -590,7 +646,6 @@ def commons_pull_dir(
 ) -> dict:
     root = Path(directory)
     concept_path = Path(concepts_path or config.CONCEPTS)
-    existing_receipts, existing_claim_specs = _existing_commons_keys(concept_path)
     ingested = duplicate = invalid = merkle_mismatch = 0
     invalid_files: list[str] = []
     mismatch_files: list[str] = []
@@ -602,23 +657,30 @@ def commons_pull_dir(
                 invalid += 1
                 invalid_files.append(f"{path.name}:{reason}")
                 continue
-            receipt_hash = str(record["receipt"]["receipt_hash"])
-            claim_spec_key = _claim_spec_key(record)
-            if receipt_hash in existing_receipts or claim_spec_key in existing_claim_specs:
-                duplicate += 1
-                continue
-            mismatches = _opportunistic_merkle_mismatches(record, local_series_roots)
-            if mismatches:
-                merkle_mismatch += 1
-                mismatch_files.append(f"{path.name}:{','.join(mismatches)}")
-            concept = advisory_concept_from_record(record)
-            _append_jsonl(concept_path, concept)
-            existing_receipts.add(receipt_hash)
-            existing_claim_specs.add(claim_spec_key)
+            # The dedupe snapshot and append are one operation on the shared
+            # concepts artifact.  Without this outer lock, another pull or the
+            # RMW concept writer can race between them and either duplicate a
+            # receipt or lose the appended row on replace.
+            with storage.artifact_lock(concept_path):
+                existing_receipts, existing_claim_specs = _existing_commons_keys(concept_path)
+                receipt_hash = str(record["receipt"]["receipt_hash"])
+                claim_spec_key = _claim_spec_key(record)
+                if receipt_hash in existing_receipts or claim_spec_key in existing_claim_specs:
+                    duplicate += 1
+                    continue
+                mismatches = _opportunistic_merkle_mismatches(record, local_series_roots)
+                if mismatches:
+                    merkle_mismatch += 1
+                    mismatch_files.append(f"{path.name}:{','.join(mismatches)}")
+                concept = stamp_epoch(advisory_concept_from_record(record))
+                _append_jsonl(concept_path, concept)
             ingested += 1
         except Exception as exc:  # noqa: BLE001
             invalid += 1
             invalid_files.append(f"{path.name}:{type(exc).__name__}")
+            # A storage failure after the kernel append is commit-uncertain.
+            # The next record reacquires the lock and reconciles from disk, so
+            # a committed receipt cannot be appended twice within this pull.
             continue
     return {
         "ingested": ingested,

@@ -5,13 +5,15 @@
 
 PY ?= python3
 export PYTHONPATH := src:.
+ROOT := $(shell pwd)
 
-.PHONY: help eval worked-example calib-placebo calib-persistence calib-injection calib-nulls \
+.PHONY: help init eval worked-example calib-placebo calib-persistence calib-injection calib-nulls \
         calib-sensitivity calib-breadth calib-synth calib-hypothesis calib-tail connections test \
-        run review dream synthesize stage0 dash cz-referee cz-decay rdagent-referee reset clean
+        run review generate stage0 dash cz-referee cz-decay rdagent-referee
 
 help:
 	@echo "Penrose targets (the core runs keyless, no external data):"
+	@echo "  make init             — create the ignored repo-local data catalog scaffold"
 	@echo "  make eval             — planted strategies with known verdicts (proves it discriminates)"
 	@echo "  make worked-example   — same return series, two search processes, two verdicts"
 	@echo "  make calib-placebo    — negative control: no-edge signals must NOT certify"
@@ -25,6 +27,7 @@ help:
 	@echo "  make connections      — advisory connection-discovery over the corpus"
 	@echo "  make test             — run the test suite"
 	@echo "  make dash             — launch the read-only dashboard (localhost)"
+	@echo "  make generate ARGS='[claims|specs] ...' — candidate modes or live readiness"
 	@echo ""
 	@echo "  Needs a data download (see the notebook):"
 	@echo "    make cz-referee  /  make cz-decay  /  make rdagent-referee"
@@ -32,6 +35,23 @@ help:
 	@echo "  Ingest your own claim (needs a model key):  make run ARGS='--paper inbox/<file>'"
 	@echo "  Commit a proposal (human gate, you run this yourself):"
 	@echo "    $(PY) -m penrose.pipeline.p9_review approve <i> --approver <you>"
+
+init:
+	@if [ -L "$(ROOT)/data" ]; then \
+		echo "make init: ERROR: $(ROOT)/data is a symlink; expected a real directory." >&2; exit 1; \
+	fi
+	@if [ -e "$(ROOT)/data" ] && [ ! -d "$(ROOT)/data" ]; then \
+		echo "make init: ERROR: $(ROOT)/data exists but is not a directory." >&2; exit 1; \
+	fi
+	@mkdir -p "$(ROOT)/data"
+	@if [ ! -e "$(ROOT)/data/catalog.yaml" ] && [ ! -L "$(ROOT)/data/catalog.yaml" ]; then \
+		printf 'series: {}\n' > "$(ROOT)/data/catalog.yaml"; \
+		echo "Created $(ROOT)/data/catalog.yaml"; \
+	else \
+		echo "Existing $(ROOT)/data/catalog.yaml left unchanged."; \
+	fi
+	@echo "Add series files under $(ROOT)/data/files/ and register them in catalog.yaml."
+	@echo "To use another catalog directory, set PENROSE_DATA_DIR=/path/to/catalog."
 
 # --- keyless: discrimination + calibration -------------------------------------
 eval:
@@ -66,10 +86,8 @@ run:
 	$(PY) -m penrose.pipeline.run $(ARGS)
 review:
 	$(PY) -m penrose.pipeline.p9_review list
-dream:
-	$(PY) -m penrose.cli dream $(ARGS)
-synthesize:
-	$(PY) -m penrose.cli synthesize $(ARGS)
+generate:
+	$(PY) -m penrose.cli generate $(ARGS)
 stage0:
 	$(PY) scripts/stage0_funding_carry.py
 dash:
@@ -82,11 +100,3 @@ cz-decay:
 	$(PY) scripts/cz_decay.py
 rdagent-referee:
 	$(PY) scripts/rdagent_referee.py
-
-# --- housekeeping --------------------------------------------------------------
-reset:
-	$(PY) scripts/reset.py
-clean:
-	rm -f backtest_ledger.tsv .holdout_burned decisions.jsonl review_queue.jsonl runs.jsonl
-	rm -rf reports/*.md archives/papers/* dashboard/live.json
-	@echo "cleaned run artifacts"

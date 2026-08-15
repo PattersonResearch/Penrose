@@ -33,6 +33,7 @@ EXPERIMENTAL skeletons until verified against a live key.
 """
 from __future__ import annotations
 
+from ...failures import DataUnavailable
 from ..contract import _norm_key, _unique_alias_hit
 from . import alpaca, alphavantage, fred, kenfrench, polygon, pysystemtrade, stooq, tiingo, tiingo_iex
 
@@ -48,6 +49,35 @@ ADAPTERS = {
     pysystemtrade.NAME: pysystemtrade,
     kenfrench.NAME: kenfrench,
 }
+
+
+def fetch_required(mod, spec: dict, *, series_name: str):
+    """Fetch one required vendor series or raise the shared typed data failure.
+
+    Individual adapter ``fetch`` functions keep their public fail-open ``None``
+    contract.  Engine boundaries use this wrapper so a miss has a typed cause
+    before it is deliberately converted back to the existing ``needs_data`` flow.
+    """
+    try:
+        result = mod.fetch(spec)
+    except DataUnavailable:
+        raise
+    except Exception as exc:  # noqa: BLE001 - fail-open vendor boundary (allowlisted)
+        # The adapter contract is "fetch() returns None on ANY failure, never
+        # raises". A raising adapter (AttributeError/IndexError/JSONDecodeError/
+        # vendor-lib error on a malformed response) is therefore a data-unavailable
+        # condition: wrap it in the typed DataUnavailable so it degrades to the
+        # honest needs_data flow instead of escaping to a whole-run engine_error.
+        # KeyboardInterrupt/SystemExit are not Exception subclasses and pass through.
+        raise DataUnavailable(
+            f"Required vendor series {series_name!r} is unavailable.",
+            audit_detail={"series": series_name, "vendor": getattr(mod, "NAME", ""),
+                          "error": exc},
+            cause=exc,
+        ) from exc
+    if result is None:
+        raise DataUnavailable(f"Required vendor series {series_name!r} is unavailable.")
+    return result
 
 # Logical bundle key -> {"vendor": <NAME>, ...vendor-specific spec}.
 # Kept HERE (not config.py). Empty by default: the framework is opt-in — a user
@@ -229,7 +259,7 @@ def enabled_adapters() -> dict:
     return out
 
 
-def add_vendor_series(bundle) -> None:
+def add_vendor_series(bundle, *, insert=None) -> None:
     """Fold every ENABLED adapter's configured series into `bundle`, vendor-tagged.
 
     Fail-open at every level: a missing/broken vendor, a bad spec, or a failed
@@ -257,17 +287,21 @@ def add_vendor_series(bundle) -> None:
             mod = enabled.get(spec.get("vendor"))
             if mod is None:
                 continue                      # vendor disabled / unknown -> skip
-            r = mod.fetch(spec)
-            if r is None:
+            try:
+                r = fetch_required(mod, spec, series_name=key)
+            except DataUnavailable:
                 continue
             s, prov = r
             if s is None or len(s) == 0:
                 continue
             grade = getattr(mod, "PROVENANCE_GRADE", "as_displayed")
             s.name = key
-            bundle.series[key] = Series(
-                key, s, f"{prov} [{grade}]", spec.get("unit", ""),
-                note=f"vendor:{mod.NAME}:{key}")
+            value = Series(key, s, f"{prov} [{grade}]", spec.get("unit", ""),
+                           note=f"vendor:{mod.NAME}:{key}")
+            if insert is None:
+                bundle.series[key] = value
+            else:
+                insert(key, value)
         except Exception:  # noqa: BLE001 — one bad series never breaks the rest
             continue
 

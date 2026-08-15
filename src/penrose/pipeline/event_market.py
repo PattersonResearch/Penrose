@@ -31,8 +31,9 @@ class EventMarketStrategyModule:
         self.__strategy_class_aliases__ = [self.__strategy_class__]
         self.__description__ = "Deterministic event-market bracket executor."
 
-    def evaluate(self, param_override: dict | None = None) -> dict:
-        panel = load_event_market(self.spec, self.spec.get("data_dir") or config.DATA_DIR)
+    def evaluate(self, param_override: dict | None = None, *, access=None) -> dict:
+        panel = load_event_market(self.spec, self.spec.get("data_dir") or config.DATA_DIR,
+                                  access=access)
         if _declared_rule(self.spec) == "kalshi_weather_tail_fade":
             entry = _entry_config(self.spec)
             if param_override:
@@ -94,7 +95,10 @@ class EventMarketStrategyModule:
 
     def run(self, bundle, claim, cost_frac, param_override: dict | None = None):  # noqa: ARG002
         try:
-            return {"ok": True, **self.evaluate(param_override=param_override)}
+            return {"ok": True, **self.evaluate(
+                param_override=param_override,
+                access=getattr(bundle, "_data_access_authority", None),
+            )}
         except EventMarketDataUnavailable as exc:
             return {"ok": False, "reason": str(exc)}
         except (TypeError, ValueError) as exc:

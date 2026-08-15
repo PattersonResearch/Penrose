@@ -53,6 +53,11 @@ _KNOWN_COINGECKO_IDS = frozenset({"bitcoin", "ethereum", "solana"})
 
 _DOMAIN_BY_SOURCE = {"fred": "macro", "tiingo": "equity", "coingecko": "crypto"}
 _UNIT_BY_SOURCE = {"fred": "", "tiingo": "usd", "coingecko": "usd"}
+_DAY_BASIS_BY_SOURCE = {
+    "fred": "calendar_day",
+    "tiingo": "exchange_session",
+    "coingecko": "utc_open_snapshot",
+}
 
 
 # --------------------------------------------------------------------------- #
@@ -271,7 +276,9 @@ def _build_entry(name: str, desc: dict, provenance: str, max_stale_days: int) ->
         "sourced_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "max_stale_days": int(max_stale_days),
         "pit": False,           # none of FRED/Tiingo/CoinGecko as wired here is point-in-time
-        "day_basis": "utc",
+        # Source-specific, closed day semantics.  A registration must never
+        # claim a UTC-closed bar merely because its parquet index is UTC.
+        "day_basis": _DAY_BASIS_BY_SOURCE.get(src),
         "unit": _UNIT_BY_SOURCE.get(src, ""),
     }
 

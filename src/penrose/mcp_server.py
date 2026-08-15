@@ -14,12 +14,22 @@ The ``mcp`` dependency is OPTIONAL and imported lazily here ONLY, so importing
 from __future__ import annotations
 
 import argparse
+import logging
 import os
 import sys
 import tempfile
+from concurrent.futures import CancelledError as FutureCancelledError
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+
+from .brain import ENGINE_MANAGED_FIELDS
+from .failures import (
+    engine_invariant_failure,
+    is_graceful_failure,
+    redact_operator_detail,
+    route_for_failure,
+)
 
 _MCP_MISSING_MSG = (
     "penrose MCP requires the optional 'mcp' dependency.\n"
@@ -27,11 +37,14 @@ _MCP_MISSING_MSG = (
 )
 
 _READ_ONLY_TOOLS = {
+    "assess_reproducibility",
+    "build_digest",
     "penrose_verdicts",
     "penrose_proposals",
     "penrose_principles",
     "penrose_data_requests",
     "penrose_status",
+    "penrose_triage",
 }
 _MANAGEMENT_TOOLS = {
     "penrose_fetch_verdict",
@@ -52,6 +65,28 @@ register_trials = None
 
 def _err(message: str, **extra: Any) -> dict:
     return {"ok": False, "error": str(message), **extra}
+
+
+def _boundary_error(boundary: str, exc: Exception) -> dict:
+    """Return an operator-safe routing error and retain diagnostics privately."""
+    if isinstance(exc, FutureCancelledError):
+        raise exc
+    failure = exc if is_graceful_failure(exc) else engine_invariant_failure(
+        exc, boundary=boundary
+    )
+    route = route_for_failure(failure)
+    audit = getattr(failure, "audit_detail", None)
+    correlation_id = audit.get("correlation_id") if isinstance(audit, dict) else None
+    logging.getLogger("penrose.audit").error(
+        "boundary failure boundary=%s correlation_id=%s",
+        boundary,
+        correlation_id or "typed",
+        exc_info=(type(exc), exc, exc.__traceback__),
+    )
+    extra = {"routing_state": route["routing_state"]}
+    if correlation_id:
+        extra["correlation_id"] = correlation_id
+    return _err(failure.operator_message, **extra)
 
 
 def _management_imports() -> tuple[Any, Any, Any]:
@@ -88,7 +123,7 @@ def _single_verdict(claim_id: str) -> dict:
                 return {"ok": True, "claim_id": cid, "verdict": row}
         return _err(f"no verdict found for claim_id={cid}", claim_id=cid)
     except Exception as e:  # noqa: BLE001
-        return _err(f"verdict lookup failed: {type(e).__name__}: {e}")
+        return _boundary_error("mcp.verdict_lookup", e)
 
 
 def _register_cohort(cohort_id: str, family: str, denominator: int,
@@ -131,14 +166,33 @@ def _register_cohort(cohort_id: str, family: str, denominator: int,
         _register_trials(rows)
         return {"ok": True, "registered": denom, "cohort_id": cohort}
     except Exception as e:  # noqa: BLE001
-        return _err(f"cohort registration failed: {type(e).__name__}: {e}")
+        return _boundary_error("mcp.cohort_registration", e)
 
 
 def _claim_obj(row: dict, idx: int) -> SimpleNamespace:
+    forbidden = sorted(str(k) for k in row.keys() if k in ENGINE_MANAGED_FIELDS)
+    if forbidden:
+        raise ValueError("claim contains engine-managed field(s): " + ", ".join(forbidden))
     statement = str(row.get("statement") or row.get("claim") or "").strip()
     if not statement:
         raise ValueError("claim.statement is required")
     claim_id = str(row.get("claim_id") or row.get("id") or f"mcp-claim-{idx}").strip()
+    source_span = str(row.get("source_span") or statement).strip()
+    data_provenance = dict(row.get("data_provenance") or {})
+    # Inline MCP claims bypass P2, so establish the same claim-local declared
+    # series provenance at this construction boundary as the paper and
+    # --claims paths.  The frozen claim text is the only allowed evidence.
+    from .pipeline.extract import verified_declared_series
+    claim_body = statement if source_span == statement else statement + "\n" + source_span
+    declared_series, rejections = verified_declared_series(
+        data_provenance.get("declared_series"), claim_body
+    )
+    if declared_series:
+        data_provenance["declared_series"] = declared_series
+    else:
+        data_provenance.pop("declared_series", None)
+    if rejections:
+        data_provenance["declared_series_rejections"] = rejections
     return SimpleNamespace(
         claim_id=claim_id,
         statement=statement,
@@ -146,14 +200,14 @@ def _claim_obj(row: dict, idx: int) -> SimpleNamespace:
         scope=str(row.get("scope") or "unspecified").strip(),
         horizon=str(row.get("horizon") or "unspecified").strip(),
         source_id=str(row.get("source_id") or "mcp_inline_claim").strip(),
-        source_span=str(row.get("source_span") or statement).strip(),
+        source_span=source_span,
         claimed_metric_quote=str(row.get("claimed_metric_quote") or "").strip(),
         applicable_strategy_class=str(row.get("applicable_strategy_class") or "").strip(),
         source_type="external_source",
         search_cohort_id=row.get("search_cohort_id"),
         search_denominator=row.get("search_denominator"),
         raw_hypothesis_id=row.get("raw_hypothesis_id"),
-        data_provenance=dict(row.get("data_provenance") or {}),
+        data_provenance=data_provenance,
         declared_regime=row.get("declared_regime"),
     )
 
@@ -240,6 +294,10 @@ def _run_claim(paper_path: str | None = None, claim: Any = None,
                     path,
                     claims_override=claims_override,
                     source_type="external_source",
+                    original_submission={
+                        "payload": claim,
+                        "submission_kind": "mcp_inline",
+                    },
                     max_claims=cap,
                 )
         if not isinstance(run_log, dict):
@@ -251,7 +309,30 @@ def _run_claim(paper_path: str | None = None, claim: Any = None,
             "note": "MCP run output is proposal/bookkeeping only; P9 human review remains required.",
         }
     except Exception as e:  # noqa: BLE001
-        return _err(f"claim run failed: {type(e).__name__}: {e}")
+        return _boundary_error("mcp.run_claim", e)
+
+
+def build_digest(
+    ids: list[str] | str,
+    title: str | None = None,
+    audience: str | None = None,
+) -> dict:
+    """Compose a digest from existing adjudications without writing any state."""
+    from .digest import DigestError, compose_digest
+
+    try:
+        markdown, metadata = compose_digest(ids, title=title, audience=audience)
+    except (DigestError, OSError) as exc:
+        return _err(redact_operator_detail(exc))
+    except Exception as exc:  # noqa: BLE001 - agent boundary must not expose structural failures
+        return _boundary_error("mcp.build_digest", exc)
+    return {"ok": True, "markdown": markdown, "metadata": metadata}
+
+
+def assess_reproducibility(bundle: str) -> dict:
+    """Assess a bundle from authenticated metadata without running or writing anything."""
+    from .repro_preflight import assess_reproducibility as _assess
+    return _assess(bundle)
 
 
 def build_server(management: bool = False):
@@ -266,10 +347,14 @@ def build_server(management: bool = False):
 
     server = FastMCP("penrose")
 
+    server.tool()(assess_reproducibility)
+    server.tool()(build_digest)
+
     @server.tool()
     def penrose_verdicts(limit: int = 20) -> list[dict]:
         """Recent backtested verdicts (kill / underpowered / watch / research-supported
-        + kill_reason + key metrics). READ-ONLY; approval stays human (P9)."""
+        plus routing / duplicate provenance, kill_reason, and key metrics). READ-ONLY;
+        approval stays human (P9)."""
         return _views.verdicts(limit)
 
     @server.tool()
@@ -280,7 +365,7 @@ def build_server(management: bool = False):
 
     @server.tool()
     def penrose_principles() -> list[dict]:
-        """Distilled cross-run advisory principle proposals from the full corpus.
+        """Distilled principle proposals and descriptive contrastive observations.
         READ-ONLY compute; never writes the approved brain."""
         return _views.principles()
 

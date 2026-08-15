@@ -5,6 +5,8 @@ import json
 
 import pytest
 
+from penrose.pipeline import decisions
+
 
 def _read_rows(path):
     return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
@@ -67,6 +69,23 @@ def test_manual_mode_zero_extraction_is_quiet():
     assert runmod._zero_extraction_is_suspicious(_Src(big), {"mode": "manual"}) is False
 
 
+def test_no_llm_without_matching_fixture_explains_zero_claims(tmp_path, monkeypatch, capsys):
+    from penrose import cli
+
+    _isolate(tmp_path, monkeypatch)
+    paper = tmp_path / "ad_hoc_paper.md"
+    paper.write_text("A substantive ad-hoc source with no matching offline claims fixture.\n")
+
+    status = cli.main(["run", "--paper", str(paper), "--no-llm", "--force"])
+
+    captured = capsys.readouterr()
+    assert status == 0
+    assert "--no-llm uses a hand-authored claims.py fixture" in captured.err
+    assert "this source (ad_hoc_paper) has none" in captured.err
+    assert "Provide a claims.py fixture" in captured.err
+    assert "Traceback" not in captured.err
+
+
 def test_source_adapter_zero_extraction_is_quiet():
     """A caller explicitly passing claims_override=[] made a deliberate choice; not suspicious."""
     from penrose.pipeline import run as runmod
@@ -80,6 +99,33 @@ def test_is_suspicious_fails_open_never_raises():
 
     assert runmod._zero_extraction_is_suspicious(object(), None) is False
     assert runmod._zero_extraction_is_suspicious(None, {"mode": "llm"}) is False
+
+
+def test_written_decision_revisit_is_after_logged_at(tmp_path, monkeypatch):
+    from datetime import datetime, timezone
+
+    from penrose import config
+    from penrose.brain import Claim
+    from penrose.pipeline import run as runmod
+
+    _isolate(tmp_path, monkeypatch)
+    monkeypatch.setattr(runmod, "_now", lambda: "2026-07-11T12:00:00+00:00")
+    claim = Claim("revisit-c1", "unit claim", "unit", "unit", "1d", "unit-source", "", "")
+    run_log = {"source_id": "unit-source", "idempotency": {"run_id": "run-1"}, "claims": []}
+    runmod._screening_rejection(
+        claim,
+        "rejected_unfalsifiable",
+        "unfalsifiable",
+        "unit rejection",
+        False,
+        {"claim_id": claim.claim_id, "stages": {}},
+        run_log,
+    )
+
+    row = json.loads(config.DECISIONS_LOG.read_text().splitlines()[0])
+    logged_at = datetime.fromisoformat(row["logged_at"].replace("Z", "+00:00"))
+    revisit_at = datetime.fromisoformat(row["revisit_at"]).replace(tzinfo=timezone.utc)
+    assert revisit_at > logged_at
 
 
 # --- integration level: run_source through the real zero-claims branch ------------- #
@@ -195,7 +241,7 @@ def test_extraction_failure_does_not_supersede_prior_decisions(tmp_path, monkeyp
     prior = {"decision_id": "funding_drift_claim-c3-d1", "claim_id": "funding_drift_claim-c3",
             "source_id": "funding_drift_claim", "run_id": "old-run", "verdict": "kill",
             "kill_reason": "in_sample_only"}
-    runmod._append_jsonl(config.DECISIONS_LOG, prior)
+    decisions._append_scientific_jsonl(config.DECISIONS_LOG, prior)
 
     monkeypatch.setattr(runmod.extract, "extract_claims",
                         lambda *a, **k: (_ for _ in ()).throw(RuntimeError("network error")))

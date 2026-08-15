@@ -41,20 +41,49 @@ pip install -e .
 # optional in-process embeddings (vector retrieval; lexical fallback works without it):
 pip install -e '.[embed]'
 
-python scripts/eval_suite.py                          # 92/92 invariants
+python scripts/eval_suite.py                          # must exit 0
 python scripts/calibration_placebo.py                 # placebo: no no-edge signal certified
 python scripts/worked_example_process_conditional.py  # the process-conditional verdict demo
 python -m pytest -q
 ```
 
+The default test command and `make test` are serial and require only the `test` extra. For an
+opt-in parallel local run, install `pip install -e '.[dev]'` and use `make test-fast`. File-lock and
+multiprocessing tests are kept in one serial xdist group. Use `make test-profile` (equivalent to a
+serial `pytest --durations=25` run) when profiling the slowest tests.
+
 No API key, network, or external service is required for the test suite, the calibration scripts, or the
 worked example. A language-model key is only needed for the optional ingestion/generation paths.
+
+## Local CI mirror
+
+Run these commands before opening a pull request. They are intentionally exit-status based: the expected
+invariant/test total can grow as coverage is added and must not be hardcoded in contributor instructions.
+
+```bash
+make test
+make eval
+make calib-placebo
+make calib-persistence
+make calib-nulls
+make calib-synth
+make repo-hygiene
+PYTHON=.venv/bin/python scripts/wheel_smoke.sh --require
+.venv/bin/python scripts/build_site.py --output /tmp/penrose-site
+.venv/bin/python -m penrose.protected_state verify
+ruff check --output-format=github .       # reporting-only during W3
+mypy                                      # reporting-only during W3; foundation modules only
+```
+
+The pull-request workflow runs keyless and does not receive `PENROSE_LLM_API_KEY` or any other model/API
+secret. Any future credential-using job must be gated to a trusted non-fork event or explicit
+`workflow_dispatch`.
 
 ## Pull requests
 
 - Keep changes focused; explain *why*, not just *what*.
 - Add a deterministic regression test for any bug fix or new gate.
-- Keep the full gate green (eval + placebo + pytest).
+- Keep the full gate green (exit-zero eval + placebo PASS + pytest exit 0).
 - Be explicit if a change touches verdict logic — those PRs get the most scrutiny.
 
 ## License

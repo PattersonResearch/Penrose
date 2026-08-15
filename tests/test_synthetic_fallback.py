@@ -107,6 +107,7 @@ def test_fetch_bundle_warns_and_records_synthetic_substitutions(tmp_path, monkey
     from penrose.data.contract import Unavailable
 
     monkeypatch.setattr(config, "DATA_DIR", tmp_path / "missing-catalog")
+    monkeypatch.setattr(config, "ALLOW_SYNTHETIC", True)
     monkeypatch.setattr(client, "_binance_btc_daily",
                         lambda start, end: Unavailable("btc_price", "offline"))
     monkeypatch.setattr(client, "_deribit_dvol_daily",
@@ -115,7 +116,7 @@ def test_fetch_bundle_warns_and_records_synthetic_substitutions(tmp_path, monkey
     bundle = client.fetch_bundle("2023-01-01", "2023-04-30")
     err = capsys.readouterr().err
 
-    assert "substituting EDGE-FREE synthetic" in err
+    assert "substituting EDGE-FREE synthetic because PENROSE_ALLOW_SYNTHETIC=1" in err
     assert "kxfed_signal" in bundle.fallback_substitutions
     assert "kxrecssnber_signal" in bundle.fallback_substitutions
     assert "btc_implied_vol" in bundle.fallback_substitutions
@@ -123,21 +124,88 @@ def test_fetch_bundle_warns_and_records_synthetic_substitutions(tmp_path, monkey
         "EDGE-FREE synthetic fallback; any edge found on this series is a bug")
 
 
-def _isolate_run_outputs(runmod, monkeypatch, tmp_path) -> None:
-    monkeypatch.setattr(runmod.config, "ROOT", tmp_path)
-    monkeypatch.setattr(runmod.config, "ARCHIVES", tmp_path / "archives")
-    monkeypatch.setattr(runmod.config, "PROCESSED_PAPERS", tmp_path / "processed.json")
-    monkeypatch.setattr(runmod.config, "REVIEW_QUEUE", tmp_path / "review_queue.jsonl")
-    monkeypatch.setattr(runmod.config, "DATA_REQUESTS", tmp_path / "data_requests.jsonl")
-    monkeypatch.setattr(runmod.config, "DECISIONS_LOG", tmp_path / "decisions.jsonl")
-    monkeypatch.setattr(runmod.config, "ANALYSIS_INDEX", tmp_path / "analysis.jsonl")
-    monkeypatch.setattr(runmod.config, "REPORTS", tmp_path / "reports")
-    monkeypatch.setattr(runmod.config, "LIVE_JSON", tmp_path / "live.json")
-    monkeypatch.setattr(runmod.config, "PROGRESS_JSON", tmp_path / "progress.json")
+def test_fetch_bundle_without_catalog_is_calm_and_marks_catalog_series_unavailable(
+        tmp_path, monkeypatch, capsys):
+    from penrose import config
+    from penrose.data import client
+    from penrose.data.contract import Unavailable
+
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path / "empty-catalog")
+    monkeypatch.setattr(config, "ALLOW_SYNTHETIC", False)
+    monkeypatch.setattr(client, "_binance_btc_daily",
+                        lambda start, end: Unavailable("btc_price", "offline"))
+    monkeypatch.setattr(client, "_deribit_dvol_daily",
+                        lambda start, end: Unavailable("btc_implied_vol", "offline"))
+
+    bundle = client.fetch_bundle("2023-01-01", "2023-04-30")
+    err = capsys.readouterr().err
+
+    assert "No module named 'loader'" not in err
+    assert err.count("no local data catalog found") <= 1
+    assert isinstance(bundle.series["kxfed_signal"], Unavailable)
+    assert isinstance(bundle.series["kxrecssnber_signal"], Unavailable)
+
+
+def test_catalog_synthetic_fallback_is_opt_in_and_needs_data_without_flag(tmp_path, monkeypatch):
+    from penrose import config
+    from penrose.brain import Claim
+    from penrose.data import client
+    from penrose.data.contract import Series, Unavailable
+    from penrose.pipeline import run as runmod
+
+    def offline_bundle():
+        monkeypatch.setattr(config, "DATA_DIR", tmp_path / "missing-catalog")
+        monkeypatch.setattr(client, "_binance_btc_daily",
+                            lambda start, end: Unavailable("btc_price", "offline"))
+        monkeypatch.setattr(client, "_deribit_dvol_daily",
+                            lambda start, end: Unavailable("btc_implied_vol", "offline"))
+        monkeypatch.setattr(client, "_add_catalog_series", lambda bundle: None)
+        monkeypatch.setattr(client, "_add_databento_series", lambda bundle: None)
+        monkeypatch.setattr(client, "_add_regime_series", lambda bundle: None)
+        monkeypatch.setattr(client, "_add_vendor_series", lambda bundle: None)
+        return client.fetch_bundle("2023-01-01", "2023-04-30")
+
+    monkeypatch.setattr(config, "ALLOW_SYNTHETIC", False)
+    bundle = offline_bundle()
+    assert isinstance(bundle.series["kxfed_signal"], Unavailable)
+
+    class CatalogOnlyModule:
+        __strategy_class__ = "catalog_only_unit"
+        __module_id__ = "catalog_only_unit"
+
+        def run(self, bundle, claim, cost_frac):
+            s = bundle.get("kxfed_signal")
+            if not isinstance(s, Series):
+                return {"ok": False, "reason": "data_unavailable: kxfed_signal"}
+            return {"ok": False, "reason": "unexpected synthetic allowed"}
+
+    import conftest
+    conftest.apply_isolated_outputs(monkeypatch, tmp_path)
     monkeypatch.setattr(runmod.config, "MODULES", tmp_path / "modules")
+    paper = tmp_path / "paper.md"
+    paper.write_text("KXFED predicts BTC volatility.")
+    claim = Claim(
+        "catalog-optin-c1", "KXFED predicts BTC volatility.", "unit", "unit", "1 day",
+        "paper", "KXFED predicts BTC volatility.", "",
+        applicable_strategy_class="catalog_only_unit")
+    monkeypatch.setattr(runmod, "_register_known_modules", lambda: None)
+    monkeypatch.setattr(runmod, "REGISTRY", {"catalog_only_unit": CatalogOnlyModule()})
+    monkeypatch.setattr(runmod.stages, "p5_dedup", lambda claim, reader: {"stage": "P5", "killed": False})
+    monkeypatch.setattr(runmod.stages, "propose_principle", lambda decisions: None)
+    monkeypatch.setattr(runmod, "write_report", lambda *a, **k: tmp_path / "report.md")
+
+    out = runmod.run_source(
+        paper, use_llm=False, claims_override=[claim], bundle_override=bundle, force=True)
+    assert out["decisions"][0]["verdict"] == "needs_data"
+
+    monkeypatch.setattr(config, "ALLOW_SYNTHETIC", True)
+    allowed = offline_bundle()
+    assert isinstance(allowed.series["kxfed_signal"], Series)
+    assert allowed.series["kxfed_signal"].provenance == "synthetic"
 
 
 def test_analysis_record_includes_fallback_substitutions(tmp_path, monkeypatch):
+    import conftest
     from penrose.brain import Claim, Decision
     from penrose.data.contract import DataBundle
     from penrose.pipeline import run as runmod
@@ -148,7 +216,8 @@ def test_analysis_record_includes_fallback_substitutions(tmp_path, monkeypatch):
             net = pd.Series([0.01, 0.02, -0.01, 0.0, 0.01, -0.02], index=idx)
             return {"ok": True, "net": net, "positions": net.abs(), "bars_per_year": 252.0}
 
-    _isolate_run_outputs(runmod, monkeypatch, tmp_path)
+    conftest.apply_isolated_outputs(monkeypatch, tmp_path)
+    monkeypatch.setattr(runmod.config, "MODULES", tmp_path / "modules")
     paper = tmp_path / "paper.md"
     paper.write_text("Unit signal predicts one-day returns.")
     claim = Claim(
@@ -167,7 +236,7 @@ def test_analysis_record_includes_fallback_substitutions(tmp_path, monkeypatch):
         "dsr": 0.1, "psr": 0.1, "n_oos": 3, "bars_per_year": 252.0,
         "three_fold": {}, "bootstrap": {}, "permutation": {}, "regime": {},
     })
-    monkeypatch.setattr(runmod.stages, "p8_verdict", lambda claim, bt, holdout, synthetic: Decision(
+    monkeypatch.setattr(runmod.stages, "p8_verdict", lambda claim, bt, holdout, synthetic, *, module=None, trace=None: Decision(
         decision_id=f"{claim.claim_id}-d1", claim_id=claim.claim_id,
         verdict="watch", kill_reason=None, rationale="unit verdict", metrics={}))
     monkeypatch.setattr(runmod.stages, "propose_principle", lambda decisions: None)
@@ -177,6 +246,6 @@ def test_analysis_record_includes_fallback_substitutions(tmp_path, monkeypatch):
     runmod.run_source(paper, use_llm=False, claims_override=[claim],
                       bundle_override=bundle, force=True)
 
-    row = json.loads((tmp_path / "analysis.jsonl").read_text().splitlines()[-1])
+    row = json.loads((tmp_path / "reports" / "analysis_index.jsonl").read_text().splitlines()[-1])
     assert row["data_provenance"]["fallback_substitutions"] == [
         "kxfed_signal", "btc_implied_vol"]

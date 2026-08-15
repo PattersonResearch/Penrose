@@ -2,7 +2,7 @@
 
 This is a constructed, isolated illustration of Penrose's deflation gate running inside the real P7/P8 pipeline. It is not alpha, not a real strategy, and not evidence of a profitable trading rule. The same byte-identical return series `R` is scored twice through `run_backtest(...)` and `stages.p8_verdict(...)`; only the disclosed trial ledger changes.
 
-By construction, `R` is tuned to sit just inside the boundary: Process B's deflated DSR lands just **below** the kill threshold while A stays above it, so the flip is deliberately a near-threshold case (a small change to the effect size would move B back across the line). This is intentional — the point is to isolate deflation as the *only* gate that differs, not to claim a wide margin.
+By construction, `R` is tuned to sit just inside the boundary: Process B's deflated DSR lands just **below** the kill threshold while A stays above it, so the flip is deliberately a near-threshold case (a small change to the effect size would move B back across the line). This is intentional - the point is to isolate deflation as the *only* gate that differs, not to claim a wide margin.
 
 Full verdicts include more than DSR: minimum OOS bars, 3-fold sign stability, regime fragility, bootstrap edge CI, permutation alignment, walk-forward consistency, holdout confirmation, and provenance caps. In this construction those non-deflation gates pass for both processes; Process B is killed only after the ledger deflates the OOS-slice DSR.
 
@@ -27,7 +27,7 @@ Gate output:
 - A permutation: p_value=0.0005
 - A walk_forward: consistent=True (per-window Sharpe magnitudes are an artifact of the synthetic walk-forward frame, not R's full-series Sharpe; the gate only checks consistency)
 - A holdout: {'holdout_sharpe': 0.798, 'holdout_psr': 0.9221, 'nbars': 800}
-- A p8 rationale: costs/capacity are MODELED placeholders — capped at watch until measured (E2)
+- A p8 rationale: costs/capacity are MODELED placeholders - capped at watch until measured (E2)
 - B folds: {'folds': [0.128, 2.199, 3.082], 'consistent': True}
 - B regime: fragile=False n_partitions=9
 - B bootstrap: edge_ci=[0.00054, 0.00148] includes_zero=False

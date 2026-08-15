@@ -1,9 +1,8 @@
 # Roadmap
 
-Penrose is an early (`0.x`) research prototype. This roadmap shares the direction and the open
-problems; it is not a schedule, and nothing here is a commitment to a date. Priorities will shift with
-what the community finds useful and where the science leads. If something here matters to you, or you
-disagree with a priority, open a GitHub Discussion.
+Penrose `0.9` is a pre-1.0 research release. This roadmap shares direction and open problems; it is not a
+schedule or a promise of dates. Interfaces may still change before 1.0. If something here matters to you,
+or you disagree with a priority, open a GitHub Discussion.
 
 ## The north star
 
@@ -12,24 +11,21 @@ others can adopt, audit, and extend, plus a growing, shared **corpus of invalida
 new claim cheaper to judge than the last. Penrose is the referee layer; it does not generate alpha and
 makes no profitability claims, and that will not change.
 
-## Where v0.7.0 stands
+## Where v0.9.0 stands
 
-The falsification pipeline, the power-aware verdict taxonomy (now tested against a frozen
-realistic-edge floor and enforced by a Monte-Carlo control), the anti-mining deflation and
-post-sample caps, the self-calibration battery, the discovery/confirmation firewall with a single-use
-locked holdout, the corpus with recurrence and contrastive principles, an opt-in tail-risk gate, an
-input-side data-granularity check, honest `engine_error` routing, an edge-free offline fallback, an
-agent-readable principle surface with an opt-in human-gated management MCP, and Pennie (the
-corpus-grounded chat assistant) all ship and run today. Two failure modes that a fresh audit surfaced,
-false-killing true marginal edges and passing best-of-K mined noise, are now closed and guarded as CI
-controls at the frozen floor. Costs and capacity are still modeled rather than measured, several data
-domains lack production adapters, independent replication is not yet automated, and the generative
-layer (dream, synthesize, distill) is frozen behind a default-off flag pending a corpus re-score under
-the new taxonomy. **0.5.0** adds an event-market (bracket) adapter — a new data contract and strategy
-class for resolution-outcome markets — a parameter-robustness treatment (the declared grid is charged to
-the multiple-testing denominator, and a fragility gate kills edges that survive only at isolated parameter
-points), reconstructable synthesis candidates, and opt-in parallel claim execution whose verdicts are
-byte-identical to a serial run. **0.6.0** adds cross-run principle distillation into a propose-only review store, composite strategy-family clustering, structured per-run traces with a `penrose triage` command, a bring-your-own-data contract with a reference loader, an auto-implementation loop-detection guard, and an expanded agent/MCP surface. See the [systems paper](docs/PENROSE_SYSTEMS_PAPER.md) for the full status.
+The falsification pipeline supports a growing set of structured claim families behind one power-aware verdict taxonomy,
+anti-mining deflation, robustness stack, and calibrated discovery/confirmation firewall. Current evidence is
+separated from superseded and prior-epoch history; dependence-aware evidence cards distinguish many claims from
+many independent studies; every original submission can retain exact source bytes; and the dashboard exposes
+the resulting workflow in operator-readable form. Candidate generation has a reconciled funnel, bounded
+mechanical repair, immutable lifecycle history, and a power-aware confirmation gate, but remains default-off and
+cannot cross the human P9 authorization boundary.
+
+The core remains deliberately conservative. Costs and capacity are modeled rather than measured, several data
+domains still need production-quality point-in-time adapters, independent replication is not automatic, shared
+corpus networking is not active, and the visual Settings surface and Builder Pennie are deferred. See the
+[systems paper](docs/PENROSE_SYSTEMS_PAPER.md) and [changelog](CHANGELOG.md) for the detailed evidence contract
+and release history.
 
 ## Directions we are pursuing
 

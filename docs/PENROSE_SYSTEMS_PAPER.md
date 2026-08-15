@@ -1,6 +1,6 @@
 # Penrose: A Reference System for Reproducible, Power-Aware Evaluation of Quantitative Performance Claims
 
-**Preprint draft — not peer reviewed**
+**Preprint draft - not peer reviewed**
 
 **Author:** Charles Patterson · Patterson Research  
 **Contact:** charles.s.patterson@gmail.com  
@@ -20,7 +20,7 @@ This paper focuses on the complete system rather than proposing the underlying e
 
 **JEL classification:** C12, C18, C52, C63, G11, G12
 
-**Code and artifact availability.** The reference implementation is open source at https://github.com/PattersonResearch/Penrose. The reproducible core of this paper — the evaluation-invariant suite, the calibration controls, and the deterministic process-conditional worked example — is current as of the v0.2.0 release and was re-measured against it. The keyless core (`pip install -e .`) reproduces the evaluation-invariant suite (`python scripts/eval_suite.py`, 93/93), the unit tests (`python -m pytest`, 137 passed / 2 skipped in the public distribution), and the deterministic process-conditional worked example (`scripts/worked_example_process_conditional.py`) — none of which require an API key, network access, or external data. The application studies (the published-anomaly and machine-generated-factor referee runs) were prepared against the v0.1.0 release and additionally require external datasets and credentials documented in the release; they were not re-run under v0.2.0. The v0.2.0 changes only tighten verdicts (stricter, order-independent deflation plus added robustness gates), so those reported kills stand. The companion paper, *A Power-Aware Evidence Standard for Empirical Investment-Performance Claims* (FPES), specifies the implementation-neutral evidence protocol that this system operationalizes. The current public release is v0.7.0, which adds, on top of the v0.2.0 baseline above: a tail-risk (widow-maker) gate (introduced opt-in in v0.3.0, default-on in cap-and-warn mode since v0.4.2), an input-side data-granularity check, contrastive principles, an agent-readable principle surface, and a futures data adapter (v0.3.0); and a power-aware verdict taxonomy tested against a frozen realistic-edge floor with an enforcing Monte-Carlo calibration control, first-in-family anti-mining deflation and post-sample caps, honest `engine_error` routing, an edge-free offline fallback, non-destructive append-only decision logging, intraday and fundamentals data adapters, a first-class deterministically-executed provided-series claim type, and an opt-in human-gated management surface (v0.4.x); an event-market (bracket) adapter with an `EventMarketPanel` data contract, a parameter-robustness treatment (the declared parameter grid charged to the multiple-testing denominator plus a fragility gate that kills an edge surviving only at isolated configurations), reconstructable synthesis candidates, and byte-identical parallel claim execution (v0.5.0); and structured per-run traces with a `penrose triage` failure-cluster command, cross-run principle distillation into a propose-only review store, composite strategy-family clustering, a documented bring-your-own-data contract with a reference loader, an auto-implementation loop-detection guard, and an expanded agent/MCP surface (v0.6.0). These are not described in this paper, and the reproducible numbers above remain those measured against v0.2.0.
+**Code and artifact availability.** The reference implementation is open source at https://github.com/PattersonResearch/Penrose. The reproducible core of this paper - the evaluation-invariant suite, the calibration controls, and the deterministic process-conditional worked example - is current as of the v0.2.0 release and was re-measured against it. The keyless core (`pip install -e .`) reproduces the evaluation-invariant suite, the unit tests, and the deterministic process-conditional worked example (`scripts/worked_example_process_conditional.py`) - none of which require an API key, network access, or external data. The application studies (the published-anomaly and machine-generated-factor referee runs) were prepared against the v0.1.0 release and additionally require external datasets and credentials documented in the release; they were not re-run under v0.2.0. The v0.2.0 changes only tighten verdicts (stricter, order-independent deflation plus added robustness gates), so those reported kills stand. The companion paper, *A Power-Aware Evidence Standard for Empirical Investment-Performance Claims* (FPES), specifies the implementation-neutral evidence protocol that this system operationalizes. Releases through v0.7.0 added, on top of the v0.2.0 baseline above: a tail-risk (widow-maker) gate (introduced opt-in in v0.3.0, default-on in cap-and-warn mode since v0.4.2), an input-side data-granularity check, contrastive principles, an agent-readable principle surface, and a futures data adapter (v0.3.0); and a power-aware verdict taxonomy tested against a frozen realistic-edge floor with an enforcing Monte-Carlo calibration control, first-in-family anti-mining deflation and post-sample caps, honest `engine_error` routing, an edge-free offline fallback, non-destructive append-only decision logging, intraday and fundamentals data adapters, a first-class deterministically-executed provided-series claim type, and an opt-in human-gated management surface (v0.4.x); an event-market (bracket) adapter with an `EventMarketPanel` data contract, a parameter-robustness treatment (the declared parameter grid charged to the multiple-testing denominator plus a fragility gate that kills an edge surviving only at isolated configurations), reconstructable synthesis candidates, and byte-identical parallel claim execution (v0.5.0); and structured per-run traces with a `penrose triage` failure-cluster command, cross-run principle distillation into a propose-only review store, composite strategy-family clustering, a documented bring-your-own-data contract with a reference loader, an auto-implementation loop-detection guard, and an expanded agent/MCP surface (v0.6.0). The v0.8.0 through v1.0.0 product surfaces are documented in `CHANGELOG.md`; none of these post-v0.2.0 features are part of the paper's measured artifact. Current verification is defined by the repository's exit-zero suite and PASS calibrations.
 
 ## 1. Introduction
 
@@ -231,7 +231,7 @@ Optional outputs activate additional tests:
 
 If required data are absent, the module must return a structured `data_unavailable` result. It is instructed not to invent data or access undeclared resources.
 
-As of v0.2.0, module generation is faithful to claim type: claims are routed by type — descriptive, trading-strategy, or structural — so that a descriptive claim is implemented as a statistic test rather than forced into a trading backtest, and only claims that are genuinely about a tradeable rule are evaluated as one. An optional independent fidelity verifier, routed to a second model provider, can additionally check that the generated module matches the claim type and proposition (see §5.8).
+As of v0.2.0, module generation is faithful to claim type: claims are routed by type - descriptive, trading-strategy, or structural - so that a descriptive claim is implemented as a statistic test rather than forced into a trading backtest, and only claims that are genuinely about a tradeable rule are evaluated as one. An optional independent fidelity verifier, routed to a second model provider, can additionally check that the generated module matches the claim type and proposition (see §5.8).
 
 ### 5.3 Static checks
 
@@ -380,7 +380,7 @@ The ledger:
 - counts duplicates, conceptual candidates, data blockers, and failed implementations through the cohort denominator;
 - adds populated regime partitions as additional looks.
 
-As of v0.2.0 the DSR multiple-testing denominator is pre-registered as a per-family cohort before evaluation rather than accumulated from a running trial count during the run. This is an order-independent correctness fix: the deflation a claim faces no longer depends on the order in which siblings happened to be evaluated. The change only tightens — it removes a path by which an early-evaluated claim could be deflated against a smaller denominator than its later-evaluated family members.
+As of v0.2.0 the DSR multiple-testing denominator is pre-registered as a per-family cohort before evaluation rather than accumulated from a running trial count during the run. This is an order-independent correctness fix: the deflation a claim faces no longer depends on the order in which siblings happened to be evaluated. The change only tightens - it removes a path by which an early-evaluated claim could be deflated against a smaller denominator than its later-evaluated family members.
 
 Family scoping avoids making an unrelated weather claim pay for every crypto experiment. It also introduces a policy choice: the correct family is not identifiable from code alone. Reports should therefore disclose the chosen scope and, for research use, include sensitivity to narrower and wider denominators.
 
@@ -422,9 +422,9 @@ The regime lens partitions the non-holdout stream by exogenous calendar buckets 
 
 It then drops the single best bucket. If less than 25% of the overall per-trade edge remains, the strategy is marked regime-fragile. The lens does not select a preferred regime for trading; it is a falsification test. Each populated bucket increases the trial count.
 
-As of v0.2.0 a claim may also pre-register a declared regime scope: rather than being penalized for not working in every state, a claim can declare the regime within which it is asserted to hold and be tested inside that declared scope. This is adherence-gated — the declaration is honored only when the strategy actually confines its activity to the declared regime, so a claim cannot quietly trade outside its stated scope while still receiving the narrower test.
+As of v0.2.0 a claim may also pre-register a declared regime scope: rather than being penalized for not working in every state, a claim can declare the regime within which it is asserted to hold and be tested inside that declared scope. This is adherence-gated - the declaration is honored only when the strategy actually confines its activity to the declared regime, so a claim cannot quietly trade outside its stated scope while still receiving the narrower test.
 
-One known issue remains in the repository roadmap: timezone mismatch between a naive trade index and UTC regime labels can silently prevent some optional regime partitions from being applied. Calendar partitions remain available, but this degradation should be fixed and tested before relying on all advertised market-state cuts.
+The timezone-alignment issue tracked as H-001 is fixed: trade and optional-label indexes are both normalized to UTC before alignment, with regression coverage for naive/UTC mismatches in either direction. Calendar partitions remain available independently of these optional market-state labels.
 
 ### 7.8 Costs and capacity
 
@@ -474,7 +474,7 @@ Penrose's verdict is produced by a battery of falsification gates rather than by
 
 **G4: cost-sensitivity surface.** Cost sensitivity reports the round-trip cost at which a survivor would flip to failure by DSR or bootstrap edge interval. This addresses the sequential-tradeability observation that admission can swing as modeled costs vary [9], while keeping Penrose's role as referee rather than payoff optimizer. The invariant is default additivity: the breakeven field is reported, and an optional stricter cost gate is disabled by default so configured-cost verdicts remain unchanged.
 
-**G5: corpus-isolation advisory.** The corpus advisory queries committed prior atoms for neighboring claims and recurring mechanism families. It follows the interpretability intuition in Planton [8] that isolated results without related candidates or plausible mechanisms deserve lower prior confidence. Penrose keeps this advisory out of calibration: an empty corpus returns `isolation_score=None`, a populated corpus reports neighbors and mechanism-family presence, and neither path changes the verdict. The invariant is corpus independence: accumulated local knowledge may contextualize a claim, but it cannot make the same return stream pass or fail differently.
+**G5: corpus-isolation advisory.** The corpus advisory queries committed prior atoms for neighboring claims and recurring mechanism families. It follows the interpretability intuition in Planton [8] that isolated results without related candidates or plausible mechanisms deserve lower prior confidence. Penrose keeps this advisory out of calibration: an empty corpus returns `isolation_score=None`, a populated corpus reports neighbors and mechanism-family presence, and neither path changes the verdict. For any frozen claim, executable spec, data snapshot, and engine version, learned state cannot alter execution, gates, thresholds, search denominators, confirmation access, or the verdict. Learning may change the proposal distribution, but may not rank candidates by predicted survival, suppress otherwise-testable families, or optimize survivor rate. The advisory **inform, never gate** rule is scoped to the verdict plane; in the generation plane, `inspired_by` grounding is legitimately a hard candidate-admission gate, and gating admission is not gating a verdict.
 
 Together these gates make the verdict battery falsification-oriented. A positive label means that the claim survived a disclosed sequence of refutations under current data, costs, power, and provenance; it is not a claim of profitability, deployment readiness, or truth.
 
@@ -521,7 +521,7 @@ The lock is local to the Penrose instance and keyed by claim identity, not a sop
 
 ### 10.2 Registered native hypothesis generation
 
-`penrose dream` is a source adapter built into Penrose. Before generation it writes a manifest containing:
+`penrose generate claims` is a source adapter built into Penrose. Before generation it writes a manifest containing:
 
 - safe run identifier;
 - model;
@@ -577,9 +577,10 @@ The pipeline contains a conservative same-reason principle proposal requiring at
 - clusters structural kills by domain and reason;
 - identifies shared failure modes across domains;
 - proposes age-decayed principles;
+- emits descriptive contrastive observations for human review;
 - creates text-similarity links between claims.
 
-Underpowered and fidelity-suspect outcomes are excluded from structural principles. The output explicitly informs but never gates future verdicts. The connection module does not import the verdict pipeline, reducing the risk of accidental feedback.
+Underpowered and fidelity-suspect outcomes are excluded from structural principles. Contrastive observations are not generation-ranking inputs and make no recommendation. The output explicitly informs but never gates future verdicts. The connection module does not import the verdict pipeline, reducing the risk of accidental feedback.
 
 This is corpus analysis, not independent replication. Similarity uses lightweight text matching rather than a validated semantic model, and domain classification is keyword based.
 
@@ -596,7 +597,7 @@ penrose data-requests
 penrose status
 penrose eval
 penrose calibrate placebo|injection
-penrose dream -n <budget> [--generate-only] [--run-id <id>]
+penrose generate claims -n <budget> [--generate-only] [--run-id <id>]
 ```
 
 Make targets expose the full calibration battery, literature and generator scripts, connection discovery, dashboard, review flow, and reset/archive utilities.
@@ -609,13 +610,19 @@ The Markdown report pairs favorable metrics with deflating context: DSR with tri
 
 The local dashboard is a static HTML application served by a standard-library HTTP server. It reads project state and overlays it onto placeholder-safe views for:
 
-- Home;
+- a live P1–P9 pipeline map and current activity;
+- authoritative current-verdict distribution;
+- append-only verdict history, including superseded kill review;
+- corpus and generated-search readiness diagnostics;
 - Action Required;
 - Reports;
 - Connections;
+- Self-Calibration;
 - Data Sources.
 
-The server refreshes cached HTML and retains the last good render if one input source fails. It exposes assembled live state and stage progress.
+The server refreshes cached HTML and retains the last good render if one input source fails. It exposes assembled live state and stage progress. Its verdict projection follows the same latest-live-row-per-decision semantics as the CLI: replacement rows make prior versions historical, and explicit supersession markers remove an identity from current state without deleting its audit history. Current totals therefore do not double-count append-only reruns.
+
+Candidate Lab presents registered generation budget, complete emitted population, normalization admission, corpus abstraction levels, generator freeze state, and failure messages as separate quantities. In particular, a corpus containing only observation nodes is shown as insufficient for synthesis rather than as an unexplained empty result. See `dashboard/README.md` for the operator guide and data-source contract.
 
 The dashboard includes narrowly scoped write endpoints:
 
@@ -645,7 +652,7 @@ The experimental scripts are included with the repository, but not every reporte
 
 ### 13.1 Planted-strategy evaluation
 
-`scripts/eval_suite.py` supplies strategies with known qualitative behavior to test system invariants and discrimination. Repository records report 93/93 evaluation invariants passing (June 2026), together with 137 passing pytest tests (2 skipped, requiring optional dependencies) in the public distribution. These checks cover pipeline and security invariants as well as statistical behavior; they are not 93 independent scientific experiments.
+`scripts/eval_suite.py` supplies strategies with known qualitative behavior to test system invariants and discrimination. The suite and unit tests are required to exit successfully; their totals are intentionally not part of the contributor contract because they grow as coverage is added. These checks cover pipeline and security invariants as well as statistical behavior.
 
 ### 13.2 Placebo specificity
 
@@ -707,9 +714,9 @@ This analysis is descriptive and reuses Penrose verdicts derived from the same r
 | A: preregistered single hypothesis | 10 (1 declared + 9 regime partitions) | 0.9997 | 0.9997 | `watch` |
 | B: selected best of 200 | 209 | 0.9997 | 0.8976 | `kill` (`no_oos_edge`) |
 
-Every other gate — minimum out-of-sample bars, three-fold sign stability, regime fragility, bootstrap edge interval, permutation alignment, walk-forward consistency, and holdout — passes identically for A and B, and the probabilistic Sharpe is identical; only the deflation-dependent quantities (trial count and deflated Sharpe) differ, and the deflated Sharpe alone crosses the kill threshold for B. Process A is capped at `watch` rather than `research-supported` by the modeled-cost provenance rule (Section 9), which is the system's honest behavior, not a tuning of this example.
+Every other gate - minimum out-of-sample bars, three-fold sign stability, regime fragility, bootstrap edge interval, permutation alignment, walk-forward consistency, and holdout - passes identically for A and B, and the probabilistic Sharpe is identical; only the deflation-dependent quantities (trial count and deflated Sharpe) differ, and the deflated Sharpe alone crosses the kill threshold for B. Process A is capped at `watch` rather than `research-supported` by the modeled-cost provenance rule (Section 9), which is the system's honest behavior, not a tuning of this example.
 
-The example is deterministic, requires no network, language model, or external data, and runs on a clean install, which is why we recommend it as the first reproduction. It is a constructed illustration of the deflation mechanism, engineered so that `R` sits just inside the kill boundary; it is not a claim that `R` is profitable or that the margin is wide. It demonstrates only that identical evidence yields different, defensible conclusions under different declared search processes — the property a conventional backtester cannot express.
+The example is deterministic, requires no network, language model, or external data, and runs on a clean install, which is why we recommend it as the first reproduction. It is a constructed illustration of the deflation mechanism, engineered so that `R` sits just inside the kill boundary; it is not a claim that `R` is profitable or that the margin is wide. It demonstrates only that identical evidence yields different, defensible conclusions under different declared search processes - the property a conventional backtester cannot express.
 
 ## 14. Reproducibility and auditability
 
@@ -774,6 +781,8 @@ A statistically rigorous test of the wrong implementation is not a valid refutat
 ### 15.2 Security isolation is substantial but not formally verified
 
 Generated code runs with no network, constrained resources, a read-only root, and limited mounts. The implementation has not undergone a container-escape assessment. Docker itself is a privileged dependency, and image construction is part of the trusted computing base.
+
+This Docker isolation covers generated reconstruction code. It does **not** cover signed-bundle reproduction (the replay sandbox), which executes the frozen strategy module in the same interpreter as the P7/P8 adjudicator - it is not process-isolated. Attacker-controlled parameters and `gate_config` in a self-signed bundle are therefore admitted only under the explicit integrity-only trust label and do not establish independent trustworthiness. Isolating the untrusted strategy phase from a fresh P7/P8 process is a known hardening follow-up, not yet implemented.
 
 ### 15.3 Causality validation is stronger, but not complete
 
@@ -845,7 +854,7 @@ For the broader community, the appropriate role is analogous to an artifact eval
 
 ### 17.1 Relation to existing quant-research systems
 
-The closest open system is Microsoft Qlib, together with its companion factor-mining agent RD-Agent. Qlib provides a feature-representation engine (its expression language plus the Alpha158/Alpha360 handlers), a model zoo, and a configurable backtester; RD-Agent adds LLM-driven automated factor generation. A source-level review clarifies that these systems and Penrose are complementary rather than competing: Qlib is oriented toward *discovering and deploying* return-ranking models, whereas Penrose is oriented toward *independently falsifying* a claim after accounting for the search that produced it. Three observations are relevant. First, Qlib's benchmark model suite predicts a single fixed label (a cross-sectionally standardized one-day-forward return) over one shared feature set and one fixed chronological split; the resulting information-coefficient tables are an internally consistent model comparison, not evidence of independent, out-of-sample, post-cost alpha, and a tuned linear model is competitive with the deep architectures. Second, Qlib's backtester models transaction costs, market impact, and liquidity as user-set parameters rather than quantities calibrated to observed fills, and several defaults (fills at the closing price, zero modeled impact) are optimistic. Third, and most important for the present work, neither Qlib nor RD-Agent implements deflation for the size of the search, multiple-testing correction, a single-use locked holdout, or power-aware non-results; RD-Agent's selection loop re-scores the same test segment on every iteration, which makes the reported winners susceptible to sequential overfitting. Penrose is therefore best understood as the validation layer that consumes the output of generators such as Qlib/RD-Agent — it can referee their factors directly, as demonstrated in Section 13 — rather than as another research environment competing with them.
+The closest open system is Microsoft Qlib, together with its companion factor-mining agent RD-Agent. Qlib provides a feature-representation engine (its expression language plus the Alpha158/Alpha360 handlers), a model zoo, and a configurable backtester; RD-Agent adds LLM-driven automated factor generation. A source-level review clarifies that these systems and Penrose are complementary rather than competing: Qlib is oriented toward *discovering and deploying* return-ranking models, whereas Penrose is oriented toward *independently falsifying* a claim after accounting for the search that produced it. Three observations are relevant. First, Qlib's benchmark model suite predicts a single fixed label (a cross-sectionally standardized one-day-forward return) over one shared feature set and one fixed chronological split; the resulting information-coefficient tables are an internally consistent model comparison, not evidence of independent, out-of-sample, post-cost alpha, and a tuned linear model is competitive with the deep architectures. Second, Qlib's backtester models transaction costs, market impact, and liquidity as user-set parameters rather than quantities calibrated to observed fills, and several defaults (fills at the closing price, zero modeled impact) are optimistic. Third, and most important for the present work, neither Qlib nor RD-Agent implements deflation for the size of the search, multiple-testing correction, a single-use locked holdout, or power-aware non-results; RD-Agent's selection loop re-scores the same test segment on every iteration, which makes the reported winners susceptible to sequential overfitting. Penrose is therefore best understood as the validation layer that consumes the output of generators such as Qlib/RD-Agent - it can referee their factors directly, as demonstrated in Section 13 - rather than as another research environment competing with them.
 
 ## 18. Conclusion
 

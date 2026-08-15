@@ -21,11 +21,13 @@ from __future__ import annotations
 import ast
 import hashlib
 import importlib.util
+import inspect
 import re
 from pathlib import Path
 
 from .. import config, llm
 from ..brain import Claim
+from ..failures import EngineInvariantError
 from ..trace import normalize_failure_reason
 
 # Human-readable description of every series the data bundle currently provides, so
@@ -110,6 +112,14 @@ def _databento_keys() -> dict:
 
 BUNDLE_KEYS = {**_STATIC_BUNDLE_KEYS, **_catalog_keys(), **_databento_keys()}
 
+IMPLEMENTER_PROMPT_TEMPLATE_VERSION = "module-implementer-v1"
+IMPLEMENTER_GATE_SUITE_VERSION = "module-implementation-gates-v1"
+IMPLEMENTER_GENERATION_PARAMS = {
+    "temperature": 0.1,
+    "timeout_seconds": 300,
+    "use_cache": True,
+}
+
 IMPL_SYSTEM = (
     "You write ONE Python module for the penrose backtest engine. Output ONLY raw Python "
     "code — no markdown fences, no prose. The module MUST define module-level "
@@ -127,6 +137,9 @@ IMPL_SYSTEM = (
     "(same index), and bpy is bars-per-year (e.g. 365/hold_days). Use non-overlapping "
     "trades to keep returns ~iid. Import numpy as np and pandas as pd. Keep it correct and "
     "self-contained; no network, no file IO, no other imports. "
+    "A position or signal derived from bar t's data must earn only the t->t+1 return: lag the "
+    "position relative to the return it earns (for example, positions.shift(1)). Never book bar "
+    "t's own return using a position decided from bar t's closing value. "
     "REGIME-CONDITIONAL claims (e.g. 'works only in high volatility', 'in uptrends'): do NOT "
     "build your own regime detector or tune thresholds — that is look-ahead/overfitting. Instead "
     "CONDITION on the PRE-REGISTERED LABEL series btc_vol_regime ('low_vol'/'mid_vol'/'high_vol') "
@@ -155,6 +168,86 @@ The ONLY data series available in `bundle` (use these exact keys; anything else 
 Write run(bundle, claim, cost_frac). Charge cost_frac per unit of |position| as a
 round-trip cost. Return the contract dict. Output only Python code.
 """
+
+# --- Relationship signal-only lane (A-012 unblock) ---
+# The generated module emits ONLY a causal predictor + eligibility mask. It never computes a
+# forward outcome, benchmark, or statistic — Penrose's trusted relationship_harness owns every
+# forward-looking operation (see relationship_harness.adjudicate_relationship). Because a module
+# that never SEES the outcome series structurally cannot leak it, this is the "restricted input
+# surface": the bundle handed to this code contains ONLY the claim's declared predictor_inputs —
+# not outcome_input, not any other series. The module is prompted to carry its narrow output
+# through the SAME net/positions/bars_per_year wire the strategy contract already uses (no new
+# sandbox/Docker-image contract is required): `net` is repurposed to hold the predictor VALUE at
+# each decision time, and `positions` is repurposed to hold the 0.0/1.0 eligibility mask.
+RELATIONSHIP_SIGNAL_IMPL_SYSTEM = (
+    "You write ONE Python module for the penrose relationship-signal engine. Output ONLY raw "
+    "Python code — no markdown fences, no prose. The module MUST define module-level "
+    "__module_id__, __strategy_class__ (a string), __strategy_class_aliases__ (list of strings "
+    "including the strategy_class), __description__ (one sentence), and a function "
+    "run(bundle, claim, cost_frac). "
+    "You compute ONLY a causal predictor and an eligibility mask — NEVER a forward return, "
+    "benchmark, statistic, trade, position, or net P&L. A trusted engine outside your code "
+    "computes the forward outcome and the statistic from your predictor; you never see the "
+    "outcome series at all, so do not try to reference it. "
+    "Read series with: s = bundle.get(KEY); data = s.data if (s is not None and "
+    "getattr(s,'available',False)) else None (data is a pandas Series indexed by UTC date). You "
+    "may ONLY use the bundle keys listed by the user — these are the claim's declared predictor "
+    "inputs; the target/outcome series is deliberately NOT in this bundle. If a series you need "
+    "is not in that list or is None, run MUST return "
+    "{'ok': False, 'reason': 'data_unavailable: <what is missing>'} — never invent data, never "
+    "crash. On success return EXACTLY {'ok': True, 'net': predictor, 'positions': eligible, "
+    "'bars_per_year': 1.0, 'n_trades': len(predictor)} where: `predictor` is a pandas Series, "
+    "DatetimeIndex, ONE value per decision time t, using ONLY data available at or before t "
+    "(e.g. a rolling/lagged transform of an input series) — drop (do not fill) any leading "
+    "warm-up rows where the predictor is not yet defined, e.g. via .dropna(); `eligible` is a "
+    "pandas Series of EXACTLY 0.0 or 1.0 (never any other value), the SAME index as predictor, "
+    "marking which decision times this claim's stated event/condition holds (e.g. 1.0 every day "
+    "if the claim is unconditional). Literally always set bars_per_year to 1.0 — the engine "
+    "recomputes the real cadence itself; it is not your annualization to make. Do NOT shift any "
+    "series backward in time (e.g. .shift(-N)) — you have no forward-looking series to shift. "
+    "Import numpy as np and pandas as pd. Keep it correct and self-contained; no network, no "
+    "file IO, no other imports."
+)
+
+RELATIONSHIP_SIGNAL_IMPL_USER_TMPL = """Implement this relationship-signal ModuleSpec as the
+module described above. Emit ONLY the causal predictor and eligibility mask; the engine computes
+the forward outcome, benchmark, and statistic from the frozen spec below — you never see or
+compute them.
+
+module_id: {module_id}
+strategy_class: {strategy_class}
+claim_type: relationship_signal
+claim_translation: {claim_translation}
+signal_logic: {signal_logic}
+predictor_inputs requested by the spec: {inputs}
+horizon (for context only; the engine measures the forward outcome over this horizon — you do
+  not compute it): {horizon}
+
+The ONLY data series available in `bundle` (use these exact keys; anything else -> data_unavailable
+  — note the target/outcome series is intentionally NOT in this list):
+{keys}
+
+Write run(bundle, claim, cost_frac) returning
+{{'ok': True, 'net': predictor, 'positions': eligible, 'bars_per_year': 1.0,
+  'n_trades': len(predictor)}}
+or {{'ok': False, 'reason': 'data_unavailable: ...'}}. Output only Python code.
+"""
+
+IMPLEMENTER_PROMPT_TEMPLATE_SHA256 = hashlib.sha256(
+    (IMPLEMENTER_PROMPT_TEMPLATE_VERSION + "\0" + IMPL_SYSTEM + "\0" + IMPL_USER_TMPL).encode(
+        "utf-8"
+    )
+).hexdigest()
+
+
+class GeneratedModuleSource(str):
+    """String-compatible generated source carrying the provider response identity."""
+
+    def __new__(cls, value: str, *, model: str, prompt_sha256: str):
+        obj = super().__new__(cls, value)
+        obj.model = str(model or "")
+        obj.prompt_sha256 = str(prompt_sha256 or "")
+        return obj
 
 
 def _slug(s: str) -> str:
@@ -217,6 +310,16 @@ def _template_guidance(spec: dict) -> str:
             "the beta vector, emit net=F_t - beta_IS'B_t and positions as the benchmark-hedged "
             "factor exposure, and compute bars_per_year from the emitted factor-return cadence. "
             "Do NOT add entry/exit rules, costs, capacity, unclaimed controls, or a trading overlay."
+        )
+    if claim_type == "relative_sharpe":
+        return (
+            "RELATIVE_SHARPE: this claim type is normally handled by Penrose's trusted "
+            "deterministic executor, not by generated code. If implementing manually, load "
+            "exactly the declared candidate and benchmark return Series, compute their volatility "
+            "ratio on the in-sample prefix only, freeze it, and emit "
+            "net=candidate-(sigma_candidate_IS/sigma_benchmark_IS)*benchmark with a causal unit "
+            "position on that compiled series. Do NOT use the naive candidate-benchmark spread, "
+            "refit on OOS/holdout, or report the volatility coefficient as a tradeable position."
         )
     if claim_type == "cross_sectional_sort":
         return (
@@ -339,9 +442,11 @@ def ast_module_meta(file_text: str) -> dict:
     sandbox (that only confines `run()`) does not contain. So registration and the sandboxed
     validation path read the contract statically from the AST: the presence of `def run`, and the
     top-level literal assignments `__strategy_class__`, `__module_id__`, `__strategy_class_aliases__`,
-    `__auto_generated__`. Last assignment wins (penrose appends `__auto_generated__ = True` last)."""
+    `__auto_generated__`, and `__penrose_trust_level__`. Trust declarations can only lower trust;
+    they cannot self-promote source to built-in/operator-reviewed. Last assignment wins (penrose
+    appends `__auto_generated__ = True` last)."""
     meta = {"has_run": False, "strategy_class": None, "module_id": None,
-            "aliases": [], "auto_generated": False}
+            "aliases": [], "auto_generated": False, "trust_level": None}
     try:
         tree = ast.parse(file_text or "")
     except (SyntaxError, ValueError):
@@ -360,6 +465,8 @@ def ast_module_meta(file_text: str) -> dict:
                     meta["module_id"] = v.value
                 elif tgt.id == "__auto_generated__":
                     meta["auto_generated"] = bool(getattr(v, "value", False))
+                elif tgt.id == "__penrose_trust_level__" and isinstance(v, ast.Constant):
+                    meta["trust_level"] = v.value
                 elif tgt.id == "__strategy_class_aliases__" and isinstance(v, (ast.List, ast.Tuple)):
                     meta["aliases"] = [e.value for e in v.elts if isinstance(e, ast.Constant)]
     return meta
@@ -398,20 +505,36 @@ def _scan_code_text(code: str) -> str | None:
     return None
 
 
-def _generate_code(spec: dict, available: dict,
-                   feedback: tuple[str, str] | None = None) -> str:
+def _is_relationship_signal(spec: dict) -> bool:
+    return str((spec or {}).get("claim_type") or "").strip() == "relationship_signal"
+
+
+def _implementation_user_prompt(
+    spec: dict, available: dict, feedback: tuple[str, str] | None = None
+) -> str:
     keys = "\n".join(f"  - {k}: {v}" for k, v in available.items())
-    user = IMPL_USER_TMPL.format(
-        module_id=spec.get("module_id", "auto_module"),
-        strategy_class=spec.get("strategy_class", "unspecified"),
-        claim_type=spec.get("claim_type", "trading_strategy"),
-        claim_translation=str(spec.get("claim_translation", ""))[:600],
-        signal_logic=str(spec.get("signal_logic", ""))[:800],
-        inputs=", ".join(spec.get("inputs", []) or []) or "(unspecified)",
-        kill_criterion=str(spec.get("kill_criterion", ""))[:200],
-        template_guidance=_template_guidance(spec),
-        keys=keys,
-    )
+    if _is_relationship_signal(spec):
+        user = RELATIONSHIP_SIGNAL_IMPL_USER_TMPL.format(
+            module_id=spec.get("module_id", "auto_module"),
+            strategy_class=spec.get("strategy_class", "unspecified"),
+            claim_translation=str(spec.get("claim_translation", ""))[:600],
+            signal_logic=str(spec.get("signal_logic", ""))[:800],
+            inputs=", ".join(spec.get("predictor_inputs", []) or []) or "(unspecified)",
+            horizon=str(spec.get("horizon", "")),
+            keys=keys,
+        )
+    else:
+        user = IMPL_USER_TMPL.format(
+            module_id=spec.get("module_id", "auto_module"),
+            strategy_class=spec.get("strategy_class", "unspecified"),
+            claim_type=spec.get("claim_type", "trading_strategy"),
+            claim_translation=str(spec.get("claim_translation", ""))[:600],
+            signal_logic=str(spec.get("signal_logic", ""))[:800],
+            inputs=", ".join(spec.get("inputs", []) or []) or "(unspecified)",
+            kill_criterion=str(spec.get("kill_criterion", ""))[:200],
+            template_guidance=_template_guidance(spec),
+            keys=keys,
+        )
     if feedback:                                  # self-repair: prior code + the error it hit
         prev_code, err = feedback
         if str(err).startswith("FIDELITY:"):
@@ -431,30 +554,42 @@ def _generate_code(spec: dict, available: dict,
                 "series; use NON-OVERLAPPING trades so len(net) >= 10; return the exact contract "
                 "dict. Output ONLY the corrected full Python module."
             )
-    last_err = None
-    for attempt in range(3):                     # retry transient LLM errors (timeouts)
-        try:
-            resp = llm.call("module_implementer",
-                            [{"role": "system", "content": IMPL_SYSTEM},
-                             {"role": "user", "content": user}],
-                            temperature=0.1, timeout=300)   # GLM-5.2 reasons; long regime specs
-                                                            # exceed the 90s default (read timeout)
-            code = _extract_code(resp.text)
-            if "def run" in code and "__strategy_class__" in code:
-                return code
-            last_err = "reply missing run()/__strategy_class__"
-        except Exception as e:  # noqa: BLE001
-            last_err = str(e)
-    raise RuntimeError(f"code generation failed after 3 attempts: {last_err}")
+    return user
+
+
+def _generate_code(spec: dict, available: dict,
+                   feedback: tuple[str, str] | None = None, *,
+                   backend: dict | None = None) -> str:
+    system = RELATIONSHIP_SIGNAL_IMPL_SYSTEM if _is_relationship_signal(spec) else IMPL_SYSTEM
+    user = _implementation_user_prompt(spec, available, feedback)
+    messages = [
+        {"role": "system", "content": system},
+        {"role": "user", "content": user},
+    ]
+    prompt_sha256 = hashlib.sha256(
+        (system + "\0" + user).encode("utf-8")
+    ).hexdigest()
+    resp = llm.call(
+        "module_implementer",
+        messages,
+        temperature=IMPLEMENTER_GENERATION_PARAMS["temperature"],
+        timeout=IMPLEMENTER_GENERATION_PARAMS["timeout_seconds"],
+        use_cache=IMPLEMENTER_GENERATION_PARAMS["use_cache"],
+        backend=backend,
+    )
+    return GeneratedModuleSource(
+        _extract_code(resp.text), model=resp.model, prompt_sha256=prompt_sha256
+    )
 
 
 # --- B-003: runtime look-ahead detector ------------------------------------------
-def _truncate_bundle(bundle, frac: float = 0.70):
+def _truncate_bundle(bundle, frac: float = 0.70, *, allow_full: bool = False):
     """Shallow-copy `bundle` and replace each available Series' data with its leading
     `frac` of the date range (head), preserving the Series wrapper/contract so the module
     reads it exactly the same way (same .get / .data / .available semantics). Unavailable
     entries are passed through unchanged. Returns the truncated bundle, or None if it can't
-    be built (caller then SKIPS the check rather than falsely rejecting)."""
+    be built (caller then SKIPS the check rather than falsely rejecting). `allow_full` lets
+    other causal probes use the same wrapper-copy discipline at the full-length cut point."""
     try:
         import copy
 
@@ -463,7 +598,12 @@ def _truncate_bundle(bundle, frac: float = 0.70):
             return None
         new_series = {}
         truncated_any = False
-        for name, s in series_map.items():
+        # This trusted detector must inspect the full bundle without claiming the
+        # strategy consumed every value merely because the detector truncated it.
+        series_items = (
+            dict.items(series_map) if isinstance(series_map, dict) else series_map.items()
+        )
+        for name, s in series_items:
             data = getattr(s, "data", None)
             if getattr(s, "available", False) and data is not None and len(data) >= 4:
                 cut = max(2, int(len(data) * frac))
@@ -478,15 +618,23 @@ def _truncate_bundle(bundle, frac: float = 0.70):
                 new_series[name] = s2
             else:
                 new_series[name] = s            # Unavailable / too-short: pass through
-        if not truncated_any:
+        if not truncated_any and not allow_full:
             return None                          # nothing to cut -> no meaningful 2nd run
         nb = copy.copy(bundle)
         nb.series = new_series
         # drop any cached normalized-key index so get() rebuilds against the new dict
-        for attr in ("_norm_index", "_norm_index_len"):
+        for attr in ("_norm_index", "_norm_index_keys"):
             if hasattr(nb, attr):
                 try:
                     object.__setattr__(nb, attr, None)
+                except Exception:  # noqa: BLE001
+                    pass
+        # Probe reads belong to the copied bundle, never to the real run's declared-series
+        # footprint. copy.copy would otherwise share these mutable sets with the live bundle.
+        for attr in ("_accessed", "_access_records"):
+            if hasattr(nb, attr):
+                try:
+                    object.__setattr__(nb, attr, set())
                 except Exception:  # noqa: BLE001
                     pass
         return nb
@@ -587,6 +735,233 @@ def _sandbox_lookahead_check(impl_path, bundle, claim, cost_frac, net, validatio
         return _lookahead_diff_reason(net, net2)
     except Exception as e:  # noqa: BLE001
         return _lookahead_skip(validation_meta, f"sandbox error: {type(e).__name__}: {e}")
+
+
+# --- B-004: same-bar-fill timing detector ----------------------------------------
+_SAME_BAR_FILL_CUTS = (1.0, 0.85, 0.70)
+_SAME_BAR_FILL_FACTORS = (1.01, 0.99)
+
+
+def _perturb_final_numeric_values(bundle, factor: float):
+    """Copy a probe bundle and scale only the final value of every numeric series.
+
+    Wrapper and pandas objects are copied before mutation. String/categorical/bool series are
+    deliberately left alone: regime labels are valid bundle inputs and perturbing them would
+    turn a timing probe into a type-error detector. Returns None when no value was perturbable.
+    """
+    try:
+        import copy
+        import pandas as pd
+        from pandas.api.types import is_bool_dtype, is_numeric_dtype
+
+        series_map = getattr(bundle, "series", None)
+        if not isinstance(series_map, dict):
+            return None
+        new_series = {}
+        perturbed_any = False
+        for name, s in dict.items(series_map):
+            data = getattr(s, "data", None)
+            if (getattr(s, "available", False) and isinstance(data, pd.Series)
+                    and len(data) > 0 and is_numeric_dtype(data.dtype)
+                    and not is_bool_dtype(data.dtype)):
+                s2 = copy.copy(s)
+                data2 = data.copy(deep=True)
+                try:
+                    data2.iloc[-1] = data2.iloc[-1] * factor
+                except Exception:  # noqa: BLE001
+                    new_series[name] = s
+                    continue
+                s2.data = data2
+                new_series[name] = s2
+                perturbed_any = True
+            else:
+                new_series[name] = s
+        if not perturbed_any:
+            return None
+        nb = copy.copy(bundle)
+        nb.series = new_series
+        # Reset cached index + access tracking on the copy. Any setattr failure here just
+        # abandons this perturbation (outer handler -> None -> inconclusive cut), so these
+        # resets don't need their own guards.
+        for attr in ("_norm_index", "_norm_index_keys"):
+            if hasattr(nb, attr):
+                object.__setattr__(nb, attr, None)
+        for attr in ("_accessed", "_access_records"):
+            if hasattr(nb, attr):
+                object.__setattr__(nb, attr, set())
+        return nb
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _same_bar_fill_positions(result):
+    """Return the signed exposure carrier, falling back to the legacy positions carrier."""
+    try:
+        import pandas as pd
+
+        if not isinstance(result, dict) or not result.get("ok"):
+            return None
+        pos = result.get("position_signed")
+        if pos is None:
+            pos = result.get("positions")
+        if not isinstance(pos, pd.Series) or len(pos) == 0:
+            return None
+        return pos
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _same_bar_fill_meta(meta, outcome: str, skip_reasons=None):
+    if isinstance(meta, dict):
+        meta["same_bar_fill_probe"] = outcome
+        if skip_reasons:
+            meta["same_bar_fill_probe_skip_reasons"] = list(skip_reasons)
+
+
+def _same_bar_fill_probe(run_probe, bundle, claim, cost_frac, base_result,
+                         validation_meta=None):
+    """B-004: perturb each candidate final bar and test the exposure earning that bar.
+
+    `position_signed_t` is already the position earning payoff_t, so this probe never shifts it
+    and never compares it with contemporaneous net. A material response to bar t's own
+    return-ending numeric values is a same-bar-fill timing leak. This remains a heuristic:
+    fixed +/-1% shocks may not cross a module's decision threshold, just as B-003 cannot prove
+    causality. Errors, malformed outputs, absent/flat probe bars, and constant positions are
+    recorded as inconclusive rather than rejected.
+    """
+    skip_reasons = []
+    saw_clean_cut = False
+    if bundle is None:
+        _same_bar_fill_meta(validation_meta, "inconclusive", ["missing data bundle"])
+        return None
+    try:
+        import numpy as np
+        import pandas as pd
+
+        for frac in _SAME_BAR_FILL_CUTS:
+            label = f"{int(round(frac * 100))}%"
+            probe_base_bundle = _truncate_bundle(bundle, frac, allow_full=True)
+            if probe_base_bundle is None:
+                skip_reasons.append(f"{label}: bundle copy failed")
+                continue
+            try:
+                probe_base_result = (
+                    base_result if frac == 1.0 else run_probe(
+                        probe_base_bundle, claim, cost_frac
+                    )
+                )
+            except Exception as exc:  # noqa: BLE001
+                skip_reasons.append(
+                    f"{label}: base run errored ({type(exc).__name__})"
+                )
+                continue
+            base_pos = _same_bar_fill_positions(probe_base_result)
+            if base_pos is None:
+                skip_reasons.append(f"{label}: base run had no usable position series")
+                continue
+            try:
+                base_values = base_pos.to_numpy(dtype="float64", na_value=np.nan)
+            except Exception:  # noqa: BLE001
+                skip_reasons.append(f"{label}: base positions were non-numeric")
+                continue
+            finite_base = base_values[np.isfinite(base_values)]
+            if len(finite_base) == 0:
+                skip_reasons.append(f"{label}: base positions were non-finite")
+                continue
+            # A constant exposure cannot reveal when it was decided. Treat both constant-zero
+            # and constant-nonzero/low-turnover modules as honestly inconclusive.
+            if np.isclose(
+                finite_base, finite_base[0], rtol=1e-6, atol=1e-9
+            ).all():
+                skip_reasons.append(f"{label}: position series was constant")
+                continue
+
+            perturbed_positions = []
+            cut_failed = False
+            for factor in _SAME_BAR_FILL_FACTORS:
+                perturbed_bundle = _perturb_final_numeric_values(
+                    probe_base_bundle, factor
+                )
+                if perturbed_bundle is None:
+                    skip_reasons.append(f"{label}: no numeric final value could be perturbed")
+                    cut_failed = True
+                    break
+                try:
+                    perturbed_result = run_probe(perturbed_bundle, claim, cost_frac)
+                except Exception as exc:  # noqa: BLE001
+                    skip_reasons.append(
+                        f"{label}: perturbed run errored ({type(exc).__name__})"
+                    )
+                    cut_failed = True
+                    break
+                perturbed_pos = _same_bar_fill_positions(perturbed_result)
+                if perturbed_pos is None:
+                    reason = (
+                        perturbed_result.get("reason")
+                        if isinstance(perturbed_result, dict) else None
+                    )
+                    suffix = f": {reason}" if reason else ""
+                    skip_reasons.append(
+                        f"{label}: perturbed run had no usable position series{suffix}"
+                    )
+                    cut_failed = True
+                    break
+                perturbed_positions.append(perturbed_pos)
+            if cut_failed or len(perturbed_positions) != len(_SAME_BAR_FILL_FACTORS):
+                continue
+
+            if not all(isinstance(pos.index, pd.Index) for pos in perturbed_positions):
+                skip_reasons.append(f"{label}: perturbed positions had no usable index")
+                continue
+            common = base_pos.index
+            for pos in perturbed_positions:
+                common = common.intersection(pos.index, sort=False)
+            if len(common) == 0:
+                skip_reasons.append(f"{label}: probe bar was absent")
+                continue
+            probe_bar = common[-1]
+
+            def _last_value(series):
+                value = series.loc[probe_bar]
+                if isinstance(value, pd.Series):
+                    value = value.iloc[-1]
+                return float(value)
+
+            try:
+                values = [_last_value(base_pos)] + [
+                    _last_value(pos) for pos in perturbed_positions
+                ]
+            except Exception:  # noqa: BLE001
+                skip_reasons.append(f"{label}: probe-bar position was malformed")
+                continue
+            if not np.isfinite(values).all():
+                skip_reasons.append(f"{label}: probe-bar position was non-finite")
+                continue
+            base_value, *shocked_values = values
+            changed = any(
+                not np.isclose(base_value, shocked, rtol=1e-6, atol=1e-9)
+                for shocked in shocked_values
+            )
+            if changed:
+                _same_bar_fill_meta(validation_meta, "detected", skip_reasons)
+                return (
+                    "run() ok but position at bar t moved when bar t's own return-ending "
+                    "value was perturbed - same-bar-fill timing leak (B-004)"
+                )
+            if all(np.isclose(value, 0.0, rtol=1e-6, atol=1e-9) for value in values):
+                skip_reasons.append(f"{label}: probe-bar position was flat")
+                continue
+            saw_clean_cut = True
+
+        if saw_clean_cut:
+            _same_bar_fill_meta(validation_meta, "pass", skip_reasons)
+        else:
+            _same_bar_fill_meta(validation_meta, "inconclusive", skip_reasons)
+        return None
+    except Exception as exc:  # noqa: BLE001
+        skip_reasons.append(f"probe error ({type(exc).__name__})")
+        _same_bar_fill_meta(validation_meta, "inconclusive", skip_reasons)
+        return None
 
 
 def _validate_module(impl_path, mid: str, bundle, claim, cost_frac: float, prerun_result=None,
@@ -767,6 +1142,25 @@ def _validate_module(impl_path, mid: str, bundle, claim, cost_frac: float, preru
                     impl_path, bundle, claim, cost_frac, net, validation_meta)
             if la_err is not None:
                 return False, la_err
+
+            # --- B-004: SAME-BAR-FILL timing detector ------------------------------
+            # position_signed_t is the exposure that EARNS payoff_t; it is already delayed
+            # by a correct module and must never be shifted again in the engine. Perturb each
+            # candidate final bar's return-ending numeric values and reject only if that same
+            # bar's exposure materially moves. Flat/error cases remain visibly inconclusive.
+            if prerun_result is None:
+                run_probe = module.run
+            else:
+                from . import sandbox
+
+                run_probe = lambda b, c, cost: sandbox.run_in_container(  # noqa: E731
+                    str(impl_path), b, c, cost
+                )
+            timing_err = _same_bar_fill_probe(
+                run_probe, bundle, claim, cost_frac, res, validation_meta
+            )
+            if timing_err is not None:
+                return False, timing_err
         elif "data_unavailable" not in str(res.get("reason", "")).lower():
             return False, f"run() not ok and not a clean data blocker: {res.get('reason')}"
         return True, module
@@ -775,228 +1169,448 @@ def _validate_module(impl_path, mid: str, bundle, claim, cost_frac: float, preru
 
 
 def try_implement(spec: dict, claim: Claim, bundle, cost_frac: float,
-                  *, use_llm: bool = True, max_attempts: int = 3) -> dict:
-    """Generate -> write -> VALIDATE (run on the real bundle) -> register.
-
-    Returns {"ok": True, "module": <module obj>, "module_id": str} if the generated
-    module imports, runs without crashing, and returns a contract-valid result (either a
-    real net series or a clean data_unavailable). Otherwise {"ok": False, "reason": ...}
-    and nothing is registered (claim stays pending_module).
-    """
+                  *, use_llm: bool = True, max_attempts: int | None = None,
+                  build_id: str | None = None) -> dict:
+    """Try the ordered backend chain and accept only a candidate that passes every gate."""
     if not use_llm:
         return {"ok": False, "reason": "auto-impl disabled (no LLM)"}
-    # Auto modules are claim-scoped. An LLM-supplied module_id is descriptive, not a unique storage
-    # key; binding the claim id prevents two parallel claims from overwriting the same impl.py.
-    mid = _slug(f"{spec.get('module_id') or 'auto'}-{claim.claim_id}")
-    spec = dict(spec)
-    spec["module_id"] = mid
-    mod_dir = config.AUTO_MODULES / mid          # machine-generated provenance shelf (UNTRUSTED)
-    mod_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        backends = config.normalize_module_implementer_backends(
+            config.LLM_ROLES.get("module_implementer")
+        )
+    except (TypeError, ValueError) as exc:
+        return {
+            "ok": False,
+            "needs_implementer": True,
+            "reason": f"invalid module implementer configuration: {exc}",
+            "implementation": {"attempts": [], "backend_count": 0, "attempt_count": 0},
+        }
+    if not backends:
+        return {
+            "ok": False,
+            "needs_implementer": True,
+            "reason": "no module implementer configured",
+            "implementation": {"attempts": [], "backend_count": 0, "attempt_count": 0},
+        }
+
+    parent_mid = _slug(f"{spec.get('module_id') or 'auto'}-{claim.claim_id}")
+    mid = parent_mid
+    if build_id is not None:
+        if (
+            not isinstance(build_id, str)
+            or not build_id
+            or len(build_id) > 180
+            or re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", build_id) is None
+            or build_id in {".", ".."}
+            or ".." in build_id
+        ):
+            raise EngineInvariantError(
+                "module build identity must be one safe non-empty slug"
+            )
+        mid = _slug(f"{parent_mid}-p7r1-{build_id}")
+    frozen_spec = dict(spec)
+    frozen_spec["module_id"] = mid
+    relationship_signal_lane = _is_relationship_signal(frozen_spec)
+    if relationship_signal_lane:
+        # Restricted input surface, prompt side: the LLM is never even shown a
+        # key it isn't allowed to read. The real enforcement is at execution
+        # time (see the sandbox call below and relationship_signal.py), not
+        # this prompt-level list -- prompt text is not a security boundary.
+        from . import relationship_signal
+
+        predictor_keys = relationship_signal.declared_predictor_keys(frozen_spec)
+        frozen_available = {k: v for k, v in BUNDLE_KEYS.items() if k in predictor_keys}
+    else:
+        frozen_available = dict(BUNDLE_KEYS)
+    parent_mod_dir = config.AUTO_MODULES / parent_mid
+    mod_dir = config.AUTO_MODULES / mid
+    if build_id is not None and (
+        mid == parent_mid or mod_dir == parent_mod_dir
+    ):
+        raise EngineInvariantError(
+            "retry module identity resolved to its rejected parent namespace"
+        )
+    if build_id is None:
+        mod_dir.mkdir(parents=True, exist_ok=True)
+    else:
+        try:
+            mod_dir.mkdir(parents=True, exist_ok=False)
+        except FileExistsError as exc:
+            raise EngineInvariantError(
+                "retry module namespace already exists; refusing to reuse it",
+                audit_detail={"path": str(mod_dir), "module_id": mid},
+                cause=exc,
+            ) from exc
+        except OSError as exc:
+            raise EngineInvariantError(
+                "retry module namespace could not be created",
+                audit_detail={"path": str(mod_dir), "error": exc},
+                cause=exc,
+            ) from exc
     (mod_dir / "__init__.py").write_text("")
     impl_path = mod_dir / "impl.py"
-
-    # SELF-REPAIR LOOP: generate -> validate on the live bundle -> if it fails, feed the
-    # error + the code back and regenerate. Keep going until it works or attempts run out.
-    # The point (operator's ask): if a paper needs a module, BUILD it and TEST it — don't
-    # bail to pending_module on the first rough draft.
-    feedback = None
-    last_err = None
+    attempts: list[dict] = []
+    fidelity_attempts: list[dict] = []
+    last_err = "no backend attempt ran"
     last_validated = None
-    fidelity_attempts = []
-    last_failure_sig = None
-    repeated_failure_count = 0
-    no_progress_audit = []
     try:
         no_progress_limit = int(getattr(config, "IMPL_NO_PROGRESS_LIMIT", 2) or 0)
-    except Exception:  # noqa: BLE001
+    except (TypeError, ValueError):
         no_progress_limit = 2
-    # LD-3: the guard needs >=2 attempts to have a "repeat" (the counter starts at 1 on the first
-    # rejection). <=0 disables the guard; 1 is a degenerate footgun (would fire on the FIRST failure,
-    # disabling the self-repair loop entirely) so it is clamped up to the minimum meaningful value 2.
     no_progress_limit = 0 if no_progress_limit <= 0 else max(2, no_progress_limit)
 
-    def _write_rejected_stub(reason, attempts_tried: int) -> None:
+    def implementation_record(selected: dict | None = None) -> dict:
+        record = {
+            "schema_version": 1,
+            "prompt_template_version": IMPLEMENTER_PROMPT_TEMPLATE_VERSION,
+            "prompt_template_sha256": IMPLEMENTER_PROMPT_TEMPLATE_SHA256,
+            "gate_suite_version": IMPLEMENTER_GATE_SUITE_VERSION,
+            "generation_params": {
+                **IMPLEMENTER_GENERATION_PARAMS,
+                "max_tokens": int(
+                    getattr(config, "LLM_ROLE_LIMITS", {})
+                    .get("module_implementer", {})
+                    .get("max_tokens", 24000)
+                ),
+            },
+            "configured_backends": [dict(item) for item in backends],
+            "backend_count": len({row["backend_index"] for row in attempts}),
+            "attempt_count": len(attempts),
+            "attempts": [dict(row) for row in attempts],
+        }
+        if selected is not None:
+            record["selected_backend"] = dict(selected)
+        return record
+
+    def telemetry(note: object) -> dict:
+        row = attempts[-1] if attempts else {}
+        return {
+            "model": row.get("model") or row.get("configured_model"),
+            "provider": row.get("provider"),
+            "reasoning_effort": row.get("reasoning_effort") or "disabled",
+            "attempts": len(attempts),
+            "backend_count": len({item["backend_index"] for item in attempts}),
+            "note": str(note or "")[:200],
+        }
+
+    def write_rejected_stub(reason: object) -> None:
+        safe_err = repr(str(reason))[:300].replace("\n", " ")
         try:
-            _safe_err = repr(str(reason))[:300].replace("\n", " ")
             impl_path.write_text(
                 "__auto_generated__ = True  # REJECTED stub — never exec'd in-process (D-002/D-005)\n"
-                f"# auto-impl REJECTED after {attempts_tried} attempts: {_safe_err}\n"
-                "# spec kept; operator may implement.\n")
-        except Exception:  # noqa: BLE001
+                f"# auto-impl REJECTED after {len(attempts)} attempts: {safe_err}\n"
+                "# spec kept; operator may implement.\n"
+            )
+        except OSError:
             pass
 
-    def _track_rejected_attempt(reason, attempt: int):
-        nonlocal last_failure_sig, repeated_failure_count
+    from . import sandbox
+
+    def generate(feedback, backend):
+        """Call the backend-aware seam while retaining old injected test/provider callables."""
         try:
-            sig = _failure_signature(spec, reason)
-            if sig["signature"] == last_failure_sig:
-                repeated_failure_count += 1
-            else:
-                last_failure_sig = sig["signature"]
-                repeated_failure_count = 1
+            parameters = inspect.signature(_generate_code).parameters.values()
+        except (TypeError, ValueError):
+            parameters = ()
+        accepts_backend = any(
+            parameter.name == "backend" or parameter.kind is inspect.Parameter.VAR_KEYWORD
+            for parameter in parameters
+        )
+        if accepts_backend or not parameters:
+            return _generate_code(
+                frozen_spec, frozen_available, feedback=feedback, backend=backend
+            )
+        return _generate_code(frozen_spec, frozen_available, feedback=feedback)
+
+    for backend_index, backend in enumerate(backends, start=1):
+        feedback = None
+        last_failure_sig = None
+        repeated_failure_count = 0
+        no_progress_audit = []
+        backend_limit = int(max_attempts) if max_attempts is not None else backend["max_attempts"]
+        backend_limit = max(1, backend_limit)
+        for backend_attempt in range(1, backend_limit + 1):
+            user_prompt = _implementation_user_prompt(frozen_spec, frozen_available, feedback)
+            prompt_sha256 = hashlib.sha256(
+                (IMPL_SYSTEM + "\0" + user_prompt).encode("utf-8")
+            ).hexdigest()
             row = {
-                "attempt": attempt,
-                "signature": sig["signature"],
-                "category": sig["category"],
-                "consecutive": repeated_failure_count,
+                "backend_index": backend_index,
+                "provider": backend["provider"],
+                "configured_model": backend["model"],
+                "model": None,
+                "reasoning_effort": backend.get("reasoning_effort") or "disabled",
+                "attempt": backend_attempt,
+                "global_attempt": len(attempts) + 1,
+                "prompt_sha256": prompt_sha256,
+                "prompt_template_sha256": IMPLEMENTER_PROMPT_TEMPLATE_SHA256,
+                "gate_suite_version": IMPLEMENTER_GATE_SUITE_VERSION,
+                "module_source_sha256": None,
+                "sandbox": None,
+                "failure_class": None,
+                "failure": None,
+                "outcome": "started",
             }
-            no_progress_audit.append(row)
-            if no_progress_limit and repeated_failure_count >= no_progress_limit:
-                review_reason = (
-                    "auto-impl made no progress: "
-                    f"{repeated_failure_count} attempts, same failure signature ({sig['category']})"
+            attempts.append(row)
+            try:
+                code = generate(feedback, backend)
+                row["model"] = str(getattr(code, "model", "") or backend["model"])
+                row["prompt_sha256"] = str(
+                    getattr(code, "prompt_sha256", "") or prompt_sha256
                 )
-                audit = {
-                    "attempts_tried": attempt,
-                    "limit": no_progress_limit,
-                    "consecutive_attempts": repeated_failure_count,
+            except Exception as exc:  # noqa: BLE001 - backend failures advance the guarded chain
+                last_err = f"generation failed: {type(exc).__name__}: {exc}"
+                row.update({
+                    "failure_class": "generation_error",
+                    "failure": _normalize_failure_reason(last_err)[:240],
+                    "outcome": "rejected",
+                })
+                continue
+
+            code = str(code or "")
+            if not code.strip():
+                last_err = "generated empty output"
+                row.update({
+                    "failure_class": "empty_output",
+                    "failure": last_err,
+                    "outcome": "rejected",
+                })
+                feedback = (code, last_err)
+                continue
+            row["module_source_sha256"] = hashlib.sha256(code.encode("utf-8")).hexdigest()
+            if "def run" not in code or "__strategy_class__" not in code:
+                last_err = "generated code missing contract (run/__strategy_class__)"
+                row.update({
+                    "failure_class": "contract_rejection",
+                    "failure": last_err,
+                    "outcome": "rejected",
+                })
+                feedback = (code, last_err)
+                continue
+            scan_err = _scan_code_text(code)
+            if scan_err is not None:
+                last_err = scan_err
+                row.update({
+                    "failure_class": "static_gate_rejection",
+                    "failure": _normalize_failure_reason(scan_err)[:240],
+                    "outcome": "rejected",
+                })
+                feedback = (code, scan_err)
+                continue
+
+            stored_source = code.rstrip()
+            if build_id is not None:
+                stored_source += f"\n\n__module_id__ = {mid!r}"
+            stored_source += "\n\n__auto_generated__ = True\n"
+            impl_path.write_text(stored_source)
+            row["module_source_sha256"] = hashlib.sha256(
+                stored_source.encode("utf-8")
+            ).hexdigest()
+            if relationship_signal_lane:
+                # Restricted input surface, execution side: the generated code
+                # is never handed anything but its declared predictor_inputs --
+                # not outcome_input, not any other bundle key. This is the real
+                # enforcement boundary (the prompt-level list above is belt and
+                # suspenders only).
+                sandbox_bundle = relationship_signal.restrict_bundle_to_predictors(
+                    bundle, frozen_spec)
+            else:
+                sandbox_bundle = bundle
+            try:
+                sbx = sandbox.run_in_container(str(impl_path), sandbox_bundle, claim, cost_frac)
+            except Exception as exc:  # noqa: BLE001 - sandbox crashes are a hard backend failure
+                sbx = {"ok": False, "reason": f"sandbox crash: {type(exc).__name__}: {exc}"}
+            if not isinstance(sbx, dict) or "sandbox" in str(sbx.get("reason", "")).lower():
+                last_err = (
+                    "sandbox unavailable/failed: "
+                    + str(sbx.get("reason") if isinstance(sbx, dict) else sbx)
+                )
+                row.update({
+                    "failure_class": "sandbox_crash",
+                    "failure": _normalize_failure_reason(last_err)[:240],
+                    "outcome": "rejected",
+                })
+                feedback = (code, last_err)
+                continue
+
+            validation_meta = {
+                "sandbox": sbx.get("_sandbox", sandbox.image_capability_receipt())
+            }
+            row["sandbox"] = validation_meta["sandbox"]
+            if relationship_signal_lane:
+                ok, result = relationship_signal.validate_generated_signal_module(
+                    impl_path, mid, frozen_spec, claim, cost_frac, bundle,
+                    prerun_result=sbx, validation_meta=validation_meta,
+                )
+            else:
+                ok, result = _validate_module(
+                    impl_path, mid, bundle, claim, cost_frac, prerun_result=sbx,
+                    validation_meta=validation_meta,
+                )
+            if not ok:
+                last_err = str(result)
+                sig = _failure_signature(frozen_spec, result)
+                if sig["signature"] == last_failure_sig:
+                    repeated_failure_count += 1
+                else:
+                    last_failure_sig = sig["signature"]
+                    repeated_failure_count = 1
+                row.update({
+                    "failure_class": "gate_rejection",
+                    "failure": sig["category"],
+                    "failure_signature": sig["signature"],
+                    "consecutive_failure_count": repeated_failure_count,
+                    "outcome": "rejected",
+                })
+                no_progress_audit.append({
+                    "attempt": backend_attempt,
                     "signature": sig["signature"],
                     "category": sig["category"],
-                    "attempts": list(no_progress_audit),
-                }
-                _write_rejected_stub(review_reason, attempt)
-                return {
-                    "ok": False,
-                    "needs_review": True,
-                    "reason": review_reason,
-                    "attempts": attempt,
-                    "no_progress": audit,
-                    **({"fidelity_attempts": fidelity_attempts} if fidelity_attempts else {}),
-                }
-        except Exception:  # noqa: BLE001
-            return None
-        return None
+                    "consecutive": repeated_failure_count,
+                })
+                feedback = (code, result)
+                if no_progress_limit and repeated_failure_count >= no_progress_limit:
+                    review_reason = (
+                        "auto-impl made no progress: "
+                        f"{repeated_failure_count} attempts, same failure signature "
+                        f"({sig['category']})"
+                    )
+                    no_progress = {
+                        "attempts_tried": len(attempts),
+                        "limit": no_progress_limit,
+                        "consecutive_attempts": repeated_failure_count,
+                        "signature": sig["signature"],
+                        "category": sig["category"],
+                        "attempts": list(no_progress_audit),
+                    }
+                    if len(backends) > 1:
+                        row["no_progress"] = dict(no_progress)
+                        row["outcome"] = (
+                            "abandoned_no_progress"
+                            if backend_index < len(backends)
+                            else "terminal_no_progress"
+                        )
+                    if backend_index < len(backends):
+                        break
+                    write_rejected_stub(review_reason)
+                    return {
+                        "ok": False,
+                        "needs_review": True,
+                        "reason": review_reason,
+                        "attempts": len(attempts),
+                        "no_progress": no_progress,
+                        "implementation": implementation_record(),
+                        "auto_impl": telemetry(sig["category"]),
+                        **({"fidelity_attempts": fidelity_attempts}
+                           if fidelity_attempts else {}),
+                    }
+                continue
 
-    for attempt in range(1, max_attempts + 1):
-        try:
-            code = _generate_code(spec, BUNDLE_KEYS, feedback=feedback)
-        except Exception as e:  # noqa: BLE001
-            last_err = f"generation failed: {e}"
-            short = _track_rejected_attempt(last_err, attempt)
-            if short is not None:
-                return short
-            continue
-        if "def run" not in code or "__strategy_class__" not in code:
-            last_err = "generated code missing contract (run/__strategy_class__)"
-            feedback = (code, last_err)
-            short = _track_rejected_attempt(last_err, attempt)
-            if short is not None:
-                return short
-            continue
-        # A-010 / A-012: static safety scan of the code TEXT BEFORE we ever write or
-        # exec it. Denylisted ops or look-ahead patterns -> reject (feed back for repair),
-        # never exec. Defense-in-depth: the scan re-runs on the file inside _validate_module.
-        scan_err = _scan_code_text(code)
-        if scan_err is not None:
-            last_err = scan_err
-            feedback = (code, scan_err)
-            short = _track_rejected_attempt(scan_err, attempt)
-            if short is not None:
-                return short
-            continue
-        # Mark auto-generated. This module is UNTRUSTED: it lives on the _auto provenance shelf,
-        # is NEVER registered for cross-claim routing (_register_known_modules skips it), and is
-        # used only in-run for THIS claim via the validated object returned below. The flag also
-        # excludes it from the P2 controlled-vocab prompt (auto modules proliferate; left in, they
-        # exhaust glm) and guarantees _register_known_modules never import-execs it in-process.
-        impl_path.write_text(code.rstrip() + "\n\n__auto_generated__ = True\n")
-        # SECURITY: run the candidate in the Docker sandbox, NOT in this process. Validate the
-        # sandbox result against the contract. (run.py only calls try_implement when Docker is up.)
-        from . import sandbox
-        sbx = sandbox.run_in_container(str(impl_path), bundle, claim, cost_frac)
-        if not isinstance(sbx, dict) or "sandbox" in str(sbx.get("reason", "")).lower():
-            last_err = f"sandbox unavailable/failed: {sbx.get('reason') if isinstance(sbx, dict) else sbx}"
-            feedback = (code, last_err)
-            short = _track_rejected_attempt(last_err, attempt)
-            if short is not None:
-                return short
-            continue
-        validation_meta = {}
-        ok, result = _validate_module(
-            impl_path, mid, bundle, claim, cost_frac, prerun_result=sbx,
-            validation_meta=validation_meta)
-        if ok:
-            last_validated = (result, attempt, validation_meta)
-            if use_llm and getattr(config, "FIDELITY_CHECK", False):
+            if getattr(config, "FIDELITY_CHECK", False):
+                last_validated = (result, validation_meta, backend_index, backend_attempt, row)
                 try:
                     from . import fidelity
 
-                    module_code = impl_path.read_text()
-                    fid = fidelity.assess(claim, module_code, spec=spec)
+                    fid = fidelity.assess(claim, stored_source, spec=frozen_spec)
                     if not isinstance(fid, dict):
                         fid = {"faithful": False, "confidence": 0.0, "divergences": [],
                                "note": "fidelity assessor returned non-dict"}
-                except Exception as e:  # noqa: BLE001
+                except Exception as exc:  # noqa: BLE001 - the fidelity gate remains fail-soft
                     fid = {"faithful": False, "confidence": 0.0, "divergences": [],
-                           "note": f"fidelity check errored: {e}"}
-
+                           "note": f"fidelity check errored: {exc}"}
                 divergences = fid.get("divergences") or []
                 if not divergences and fid.get("note"):
                     divergences = [str(fid.get("note"))]
                 fid_attempt = {
-                    "attempt": attempt,
+                    "backend_index": backend_index,
+                    "attempt": backend_attempt,
                     "faithful": bool(fid.get("faithful", False)),
                     "confidence": float(fid.get("confidence", 0.0) or 0.0),
-                    "divergences": [str(d) for d in divergences],
+                    "divergences": [str(item) for item in divergences],
                 }
                 fidelity_attempts.append(fid_attempt)
                 confidently_unfaithful = (
                     not fid_attempt["faithful"]
                     and fid_attempt["confidence"] >= config.FIDELITY_KILL_CONFIDENCE
                 )
-                if confidently_unfaithful and attempt < max_attempts:
-                    fidelity_reason = (
-                        "fidelity: "
-                        f"{'; '.join(fid_attempt['divergences']) or str(fid.get('note') or 'unspecified divergence')}"
-                    )
-                    short = _track_rejected_attempt(fidelity_reason, attempt)
-                    if short is not None:
-                        return short
-                    guidance = (
-                        "The previous module was VALIDATED but judged UNFAITHFUL to the claim "
-                        "for these reasons: "
-                        f"{'; '.join(fid_attempt['divergences']) or 'unspecified divergence'}. "
-                        "Regenerate the implementation to fix exactly these, without breaking "
-                        "validation."
-                    )
-                    last_err = guidance
-                    feedback = (module_code, f"FIDELITY: {guidance}")
-                    continue
                 if confidently_unfaithful:
-                    fidelity_reason = (
-                        "fidelity: "
-                        f"{'; '.join(fid_attempt['divergences']) or str(fid.get('note') or 'unspecified divergence')}"
+                    last_err = "fidelity: " + (
+                        "; ".join(fid_attempt["divergences"]) or "unspecified divergence"
                     )
-                    short = _track_rejected_attempt(fidelity_reason, attempt)
-                    if short is not None:
-                        return short
+                    row.update({
+                        "failure_class": "fidelity_gate_rejection",
+                        "failure": _normalize_failure_reason(last_err)[:240],
+                        "outcome": "rejected",
+                    })
+                    feedback = (stored_source, f"FIDELITY: {last_err}")
+                    continue
 
-            return {"ok": True, "module": result, "module_id": mid, "attempts": attempt,
-                    "validation": validation_meta,
-                    **({"fidelity_attempts": fidelity_attempts} if fidelity_attempts else {}),
-                    "note": f"auto-implemented + validated on the live bundle (attempt {attempt})"}
-        last_err = result
-        short = _track_rejected_attempt(result, attempt)
-        if short is not None:
-            return short
-        feedback = (code, result)              # repair on the next pass
-
-    # If fidelity self-correction spent the remaining attempts without finding a faithful
-    # replacement, return the last validated module and let the downstream gate render the
-    # authoritative unfaithful_module outcome with full metrics.
-    if last_validated is not None:
-        result, attempt, validation_meta = last_validated
-        return {"ok": True, "module": result, "module_id": mid, "attempts": attempt,
+            row["outcome"] = "passed"
+            selected = {
+                "backend_index": backend_index,
+                "provider": backend["provider"],
+                "configured_model": backend["model"],
+                "model": row["model"],
+                "reasoning_effort": backend.get("reasoning_effort") or "disabled",
+                "attempt": backend_attempt,
+                "module_source_sha256": row["module_source_sha256"],
+                "sandbox": row["sandbox"],
+            }
+            implementation = implementation_record(selected)
+            return {
+                "ok": True,
+                "module": result,
+                "module_id": mid,
+                "attempts": len(attempts),
                 "validation": validation_meta,
+                "implementation": implementation,
+                "auto_impl": telemetry("passed all implementation gates"),
                 **({"fidelity_attempts": fidelity_attempts} if fidelity_attempts else {}),
-                "note": f"auto-implemented + validated on the live bundle (attempt {attempt})"}
+                **({"relationship_signal_module": True} if relationship_signal_lane else {}),
+                "note": f"auto-implemented + validated on attempt {len(attempts)}",
+            }
 
-    # all attempts failed validation -> leave a REJECTED stub so nothing broken is ever registered.
-    # D-005: last_err carries LLM-controlled substrings (a crafted __module_id__ / run() reason
-    # with an embedded newline) — interpolating it RAW could break out of the `#` comment into
-    # executable code. Two defenses: (1) the stub is marked __auto_generated__=True, so
-    # _register_known_modules skips it via the static check and NEVER imports it; (2) last_err is
-    # collapsed to a single safe line (repr drops real newlines) before it touches the file.
-    _write_rejected_stub(last_err, max_attempts)
-    return {"ok": False, "reason": f"validation failed after {max_attempts} attempts: {last_err}",
-            **({"no_progress": {"attempts": no_progress_audit}} if no_progress_audit else {})}
+    # Preserve the established single-backend fidelity contract: a module that passed the
+    # deterministic implementation gates may continue to the authoritative downstream fidelity
+    # adjudication after self-correction is exhausted. Ordered fallback chains, by contrast, keep
+    # searching for a faithful candidate before selecting a backend.
+    if last_validated is not None and len(backends) == 1:
+        result, validation_meta, backend_index, backend_attempt, row = last_validated
+        row["outcome"] = "passed_downstream_fidelity_pending"
+        selected = {
+            "backend_index": backend_index,
+            "provider": backends[backend_index - 1]["provider"],
+            "configured_model": backends[backend_index - 1]["model"],
+            "model": row["model"],
+            "reasoning_effort": row["reasoning_effort"],
+            "attempt": backend_attempt,
+            "module_source_sha256": row["module_source_sha256"],
+            "sandbox": row["sandbox"],
+        }
+        return {
+            "ok": True,
+            "module": result,
+            "module_id": mid,
+            "attempts": len(attempts),
+            "validation": validation_meta,
+            "implementation": implementation_record(selected),
+            "auto_impl": telemetry("implementation gates passed; downstream fidelity pending"),
+            "fidelity_attempts": fidelity_attempts,
+            **({"relationship_signal_module": True} if relationship_signal_lane else {}),
+            "note": "auto-implemented; downstream fidelity adjudication remains pending",
+        }
+
+    write_rejected_stub(last_err)
+    implementation = implementation_record()
+    reason = f"all configured module implementers failed: {last_err}"
+    if len(backends) == 1:
+        reason = f"validation failed after {len(attempts)} attempts: {last_err}"
+    return {
+        "ok": False,
+        "needs_implementer": True,
+        "reason": reason,
+        "attempts": len(attempts),
+        "implementation": implementation,
+        "auto_impl": telemetry(last_err),
+        **({"fidelity_attempts": fidelity_attempts} if fidelity_attempts else {}),
+    }

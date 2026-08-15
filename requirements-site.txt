@@ -1,0 +1,3 @@
+# Build-time only dependency for scripts/build_site.py. This is intentionally
+# separate from pyproject.toml so the Penrose engine stays runtime-independent.
+Markdown>=3.6

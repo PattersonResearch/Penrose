@@ -14,17 +14,17 @@ PLANTED_PRINCIPLE = (
     "positive evidence recurs when signal strength is conditioned on a lagged "
     "liquidity stress boundary"
 )
+CALIBRATION_CAPABILITIES = {
+    "series": ["stress_signal"],
+    "catalog_available": True,
+}
 
 
 def _buildable_spec(series: str = "stress_signal") -> dict:
     return {
-        "signal": f"zscore({series}, window) - ma({series}, slow_window)",
-        "series": [series],
-        "params": {"window": 20, "slow_window": 60},
-        "param_grid": {"window": [10, 20, 40], "slow_window": [40, 60, 120]},
-        "conditioning": "lag(liquidity_stress, 1) > threshold",
-        "entry_exit": "enter when signal > 1; exit after horizon or signal <= 0",
-        "horizon": "1d",
+        "signal": f"zscore({series}, 20) - rolling_mean({series}, 60)",
+        "trade_series": series,
+        "position_map": "sign",
     }
 
 
@@ -144,7 +144,15 @@ def grounding_check(graph: dict, mechanism: dict) -> bool:
         "falsifier": "no OOS lift after conditioning",
         "spec": _buildable_spec(),
     }]
-    _claims, normalized = normalize("calib-hypothesis-recovery", raw, {"nodes": graph["nodes"]})
+    # Admission is intentionally fail-closed without a runtime capability snapshot.  This
+    # planted calibration owns one synthetic series, so declare it explicitly rather than
+    # relying on the pre-W5.5 behavior that treated a missing catalog as executable.
+    _claims, normalized = normalize(
+        "calib-hypothesis-recovery",
+        raw,
+        {"nodes": graph["nodes"]},
+        CALIBRATION_CAPABILITIES,
+    )
     return (
         normalized[0]["grounded"] is True
         and normalized[0]["admitted"] is True

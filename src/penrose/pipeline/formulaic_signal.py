@@ -9,6 +9,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from .. import semantics
 from .predictive_regression import _observations_per_year
 from .provided_series import _finite_datetime_series, _series_data
 
@@ -139,22 +140,12 @@ def validate_signal(signal: str) -> None:
                 raise FormulaicSignalError(f"{func} expects {expected} arguments")
 
 
-def _utc_indexed(series: pd.Series) -> pd.Series:
-    out = series.sort_index(kind="mergesort")
-    idx = pd.DatetimeIndex(out.index)
-    if idx.tz is None:
-        idx = idx.tz_localize("UTC")
-    else:
-        idx = idx.tz_convert("UTC")
-    return pd.Series(out.to_numpy(dtype="float64"), index=idx, name=out.name)
-
-
 def _load_series(bundle, name: str) -> pd.Series | None:
     raw = _series_data(bundle, name)
     clean = _finite_datetime_series(raw) if raw is not None else None
     if clean is None:
         return None
-    return _utc_indexed(clean).rename(name)
+    return semantics.normalize_utc_indexed_series(clean).rename(name)
 
 
 def _compute_node(node: ast.AST, env: dict[str, pd.Series]):
@@ -291,7 +282,7 @@ class FormulaicSignalModule:
             signal = pd.to_numeric(signal_raw, errors="coerce").replace([np.inf, -np.inf], np.nan)
             target_position = _position_map(signal, str(self.spec.get("position_map") or "sign"))
 
-            ret = trade.pct_change().rename("formulaic_signal_trade_return")
+            ret = trade.pct_change(fill_method=None).rename("formulaic_signal_trade_return")
             payoff = ret.copy()
             funding_name = str(self.spec.get("funding_pnl_series") or "").strip()
             if funding_name:
@@ -318,6 +309,24 @@ class FormulaicSignalModule:
                 "payoff": payoff,
                 "position_signed": positions,
                 "prices": trade.reindex(net.index),
+                "target_position": target_position,
+                "executed_position": delayed_position,
+                "execution_report": {
+                    "schema_version": 1,
+                    "strategy_shape": "bar_close_vector",
+                    "timing_convention": "payoff_end_indexed",
+                    "decision_lag_bars": 1,
+                    "payoff_binding": {
+                        "series": trade_name,
+                        "transform": "arith_return",
+                        "horizon_bars": 1,
+                        "adjustments": (
+                            [{"series": funding_name, "op": "subtract"}]
+                            if funding_name
+                            else []
+                        ),
+                    },
+                },
                 "formulaic_signal": {
                     "signal": signal_text,
                     "trade_series": trade_name,

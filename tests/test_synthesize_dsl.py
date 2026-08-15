@@ -23,15 +23,12 @@ def _candidate(signal: str, *, trade_series: str = "btc_perp_close_daily_5y") ->
         "inspired_by": ["node-1"],
         "boundaries": [],
         "falsifier": "net return fails production robustness gates",
+        # W4: the executable contract is signal/trade_series/position_map ONLY -- no
+        # params/param_grid/conditioning/entry_exit/horizon (see synthesize.UNSUPPORTED_SEMANTICS_FIELDS).
         "spec": {
             "signal": signal,
             "trade_series": trade_series,
             "position_map": "zscore_clip",
-            "params": {"lookback": 20},
-            "param_grid": {"lookback": [10, 20, 60]},
-            "conditioning": None,
-            "entry_exit": "Hold one-bar-lagged clipped signal exposure to trade_series returns.",
-            "horizon": "daily",
         },
     }
 
@@ -92,13 +89,16 @@ def test_synthesized_dsl_candidate_emits_runnable_formulaic_spec():
     assert emitted["trade_series"] == "btc_perp_close_daily_5y"
     assert emitted["position_map"] == "zscore_clip"
     assert emitted["inputs"] == ["btc_perp_close_daily_5y", "funding_btc"]
-    assert emitted["grid"] == {"lookback": [10, 20, 60]}
-    assert emitted["param_grid"] == {"lookback": [10, 20, 60]}
+    # W4: no params/param_grid passthrough -- nothing charges a robustness experiment (a grid
+    # search) that the executor never actually runs, and nothing claims one either.
+    assert emitted["grid"] == {}
+    assert emitted["param_grid"] == {}
+    assert emitted["params"] == {}
 
     generated = spec_gen._embedded_formulaic_signal_spec(claims[0])
     assert generated is not None
     assert generated["claim_type"] == "formulaic_signal"
-    assert generated["param_grid"] == {"lookback": [10, 20, 60]}
+    assert generated["param_grid"] == {}
 
     idx = pd.date_range("2024-01-01", periods=90, freq="D")
     funding = pd.Series(np.sin(np.arange(90) / 4.0), index=idx)

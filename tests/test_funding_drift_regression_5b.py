@@ -130,6 +130,9 @@ def test_p2_extraction_yields_at_least_one_claim(monkeypatch):
         return canned, resp
 
     monkeypatch.setattr(extract.llm, "call_json", fake_call_json)
+    # This test isolates P2 extraction; the B2b second-pass (a separate deep_reader call for
+    # needs_kind_review claims) is unit-tested in test_claim_kind_validator.py and must not fire here.
+    monkeypatch.setattr(extract, "_kind_second_pass_available", lambda: False)
 
     claims, prov = extract.extract_claims(source, known_classes={})
 
@@ -196,7 +199,7 @@ def test_funding_drift_claim_produces_non_empty_adjudication_path(tmp_path, monk
                                         "capacity_usd": 1_000_000, "three_fold": {}, "bootstrap": {},
                                         "permutation": {}, "regime": {}})
     monkeypatch.setattr(runmod.stages, "p8_verdict",
-                        lambda claim, bt, holdout, synthetic: Decision(
+                        lambda claim, bt, holdout, synthetic, *, module=None, trace=None: Decision(
                             decision_id=f"{claim.claim_id}-d1", claim_id=claim.claim_id,
                             verdict="kill", kill_reason="no_oos_edge", rationale="unit kill",
                             metrics={"psr": bt["psr"], "dsr": bt["dsr"]}))

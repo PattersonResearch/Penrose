@@ -111,7 +111,7 @@ def test_pre_fidelity_missing_spec_input_routes_needs_data(tmp_path, monkeypatch
     out = _run_with_spec(tmp_path, monkeypatch, spec)
 
     assert out["decisions"] == [{"claim_id": "paper-c1", "verdict": "needs_data",
-                                 "kill_reason": None}]
+                                 "execution_evidence": "modeled", "kill_reason": None}]
     assert out["claims"][0]["stages"]["P8"]["missing_series"] == ["bnb_spot_daily"]
     assert "P6_pre_fidelity_attempts" not in out["claims"][0]["stages"]
     rows = [json.loads(line) for line in config.DECISIONS_LOG.read_text().splitlines()
@@ -139,7 +139,7 @@ def test_pre_fidelity_available_spec_inputs_do_not_route_needs_data(tmp_path, mo
 
     assert len(fidelity_calls) == 1
     assert out["decisions"] == [{"claim_id": "paper-c1", "verdict": "pending_module",
-                                 "kill_reason": None}]
+                                 "execution_evidence": "modeled", "kill_reason": None}]
     assert not config.DATA_REQUESTS.exists()
 
 
@@ -164,5 +164,5 @@ def test_pre_fidelity_availability_error_fails_open(tmp_path, monkeypatch):
 
     assert len(fidelity_calls) == 1
     assert out["decisions"] == [{"claim_id": "paper-c1", "verdict": "pending_module",
-                                 "kill_reason": None}]
+                                 "execution_evidence": "modeled", "kill_reason": None}]
     assert not config.DATA_REQUESTS.exists()

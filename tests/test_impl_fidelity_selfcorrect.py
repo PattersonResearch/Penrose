@@ -46,6 +46,12 @@ def _install_common_fakes(tmp_path, monkeypatch, generated, fid_results=None):
     monkeypatch.setattr(config, "AUTO_MODULES", tmp_path / "modules" / "_auto")
     monkeypatch.setattr(config, "FIDELITY_CHECK", True)
     monkeypatch.setattr(config, "FIDELITY_KILL_CONFIDENCE", 0.6)
+    # The implementer now ships disabled (empty chain); these tests exercise the single-backend
+    # self-correction + fidelity loop, so opt into exactly one configured backend.
+    monkeypatch.setitem(config.LLM_ROLES, "module_implementer", [
+        {"provider": "openai_compat", "model": "test-implementer",
+         "reasoning_effort": "", "max_attempts": 3},
+    ])
 
     gen_calls = []
     validation_calls = []

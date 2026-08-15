@@ -65,9 +65,13 @@ def test_missing_series_drops_phantom_tokens():
     assert f("data_unavailable: crsp_daily_stock_returns") == ["crsp_daily_stock_returns"]
     assert f("data_unavailable: crsp_dlyret, the") == ["crsp_dlyret"]   # drop the article
     assert f("data_unavailable: us_breakeven_10y; long") == ["us_breakeven_10y"]  # drop 'long'
-    # all-phantom reasons fall back to a single 'unspecified', never prose
-    assert f("data_unavailable: cannot_operationalize, the") == ["unspecified"]
-    assert f("data_unavailable: the realized loser returns") == ["unspecified"]
+    # all-phantom reasons produce no inferred series and carry a parse warning, never prose
+    parsed = f("data_unavailable: cannot_operationalize, the")
+    assert parsed == []
+    assert getattr(parsed, "parse_warning", None)
+    parsed = f("data_unavailable: the realized loser returns")
+    assert parsed == []
+    assert getattr(parsed, "parse_warning", None)
 
 
 def test_holdout_is_single_use():
@@ -121,7 +125,10 @@ def test_cost_sensitivity_breakeven():
     assert cs["configured_cost_frac"] == cost
     assert cs["breakeven_cost_frac"] is not None
     assert cs["breakeven_cost_frac"] > cost
-    assert cs["margin"] == round(cs["breakeven_cost_frac"] / cost, 4)
+    assert cs["cost_upper_bound_frac"] == cost * 1.25
+    assert cs["margin"] == round(
+        cs["gross_breakeven_cost_lower_frac"] / cs["cost_upper_bound_frac"], 4,
+    )
 
     claim = Claim(claim_id="cost", statement="cost test", mechanism="", scope="", horizon="",
                   source_id="unit", source_span="", claimed_metric_quote="")
@@ -134,8 +141,10 @@ def test_cost_sensitivity_breakeven():
         config.COST_SENSITIVITY_GATE.clear()
         config.COST_SENSITIVITY_GATE.update(old_gate)
     assert base.verdict == "watch"
-    assert gated.verdict == "kill"
-    assert gated.kill_reason == "cost_sensitive"
+    assert gated.verdict == "watch"
+    assert gated.kill_reason is None
+    assert gated.metrics["evidence_type"] == "constraint:cost"
+    assert gated.metrics["severity"] in {"underwater", "under_buffered"}
 
 
 def test_underpowered_resolution():

@@ -18,10 +18,13 @@ cannot authorize trusted-module reuse or a strongest positive verdict.
 from __future__ import annotations
 
 import ast
+import logging
+from concurrent.futures import CancelledError as FutureCancelledError
 import math
 import re
 
 from .. import config, llm
+from ..failures import FidelityUncertain
 from . import fidelity_memory
 
 _SYSTEM = (
@@ -83,6 +86,16 @@ _FACTOR_SPANNING_GUIDANCE = (
     "added controls, or any OOS/holdout refit/look-ahead."
 )
 
+_RELATIVE_SHARPE_GUIDANCE = (
+    "\nCLAIM TYPE OVERRIDE: claim_type=relative_sharpe. This is a benchmark-relative "
+    "risk-adjusted return comparison, compiled into one signed series for P7. A deterministic "
+    "spec/module is faithful only when it uses exactly the declared candidate and benchmark, "
+    "computes sigma_candidate/sigma_benchmark on the in-sample prefix only, freezes the ratio, "
+    "and emits candidate - ratio_IS*benchmark. The naive candidate-minus-benchmark spread is "
+    "unfaithful. Hunt for leg substitution, a full-sample volatility estimate, OOS/holdout "
+    "refitting, or reporting the volatility coefficient as a tradeable position."
+)
+
 _CROSS_SECTIONAL_SORT_GUIDANCE = (
     "\nCLAIM TYPE OVERRIDE: claim_type=cross_sectional_sort. This is NOT a generic "
     "trading strategy. A deterministic spec/module is faithful only when it tests the "
@@ -127,6 +140,32 @@ _FORMULAIC_SIGNAL_GUIDANCE = (
     "formula that changes the claim's signal."
 )
 
+_CROSS_SECTIONAL_ALPHA_GUIDANCE = (
+    "\nCLAIM TYPE OVERRIDE: claim_type=cross_sectional_alpha. This is a trusted "
+    "deterministic WorldQuant-style formula executor, not LLM-generated strategy code. "
+    "A spec is structurally faithful when it declares the exact formula string, the "
+    "six-name universe, and the executor applies contemporaneous cross-sectional "
+    "operators, past-only time-series operators, dollar-neutral gross-one positions, "
+    "and a structural one-bar execution lag in one audited place. Hunt for formula "
+    "substitution, unsupported neutralization, universe substitution, or missing "
+    "declared inputs."
+)
+
+_RELATIONSHIP_SIGNAL_GUIDANCE = (
+    "\nCLAIM TYPE OVERRIDE: claim_type=relationship_signal. This is NOT a trading strategy and "
+    "the module does NOT compute a forward outcome, benchmark, or statistic -- a trusted engine "
+    "outside the module owns every forward-looking operation. The module's `net`/`positions` "
+    "return slots are deliberately REPURPOSED to carry a causal predictor value and a 0.0/1.0 "
+    "eligibility mask (NOT PnL/positions); this is faithful by construction, not a divergence. "
+    "The module also deliberately does not receive the outcome/target series at all -- do not "
+    "flag its absence from the bundle as a defect. Judge ONLY whether the predictor/eligibility "
+    "computation uses exclusively data available at or before each decision time and matches the "
+    "claim's stated conditioning/signal logic. Hunt for: reading any series other than the "
+    "declared predictor_inputs, a predictor/eligibility rule that diverges from the claim's "
+    "stated signal, or any attempt to smuggle a forward-looking computation into predictor/"
+    "eligible."
+)
+
 _USER_TMPL = """CLAIM (verbatim): {statement}
 MECHANISM: {mechanism}
 SPEC signal_logic: {signal_logic}
@@ -152,6 +191,19 @@ wrong claim_type, turning a descriptive statistic into a trading strategy, wrong
 wrong statistic/signal, or a test that cannot answer the stated claim. Output only the JSON."""
 
 
+def _apply_backstop_chain(result: dict, claim_type: str, spec: dict | None, claim) -> dict:
+    result = _provided_series_statistic_backstop(result, claim_type, spec)
+    result = _event_market_strategy_backstop(result, claim_type, spec)
+    result = _predictive_regression_backstop(result, claim_type, spec, claim)
+    result = _factor_spanning_backstop(result, claim_type, spec, claim)
+    result = _relative_sharpe_backstop(result, claim_type, spec, claim)
+    result = _cross_sectional_sort_backstop(result, claim_type, spec, claim)
+    result = _event_study_backstop(result, claim_type, spec, claim)
+    result = _forecast_skill_backstop(result, claim_type, spec, claim)
+    result = _formulaic_signal_backstop(result, claim_type, spec, claim)
+    return _cross_sectional_alpha_backstop(result, claim_type, spec, claim)
+
+
 def assess(claim, module_code: str, spec: dict | None = None,
            *, role: str = "fidelity_refuter") -> dict:
     """Return {faithful, verified, confidence, divergences, note}."""
@@ -159,7 +211,8 @@ def assess(claim, module_code: str, spec: dict | None = None,
     if not code:
         return {"faithful": False, "verified": False, "confidence": 0.0, "divergences": [],
                 "note": "no module source available; fidelity not checked",
-                "independent_verifier": False}
+                "independent_verifier": False, "verifier_degraded": False,
+                "independence_required_unmet": False}
     if spec and (spec.get("module_spec_only") or "claim_translation" in spec):
         user = _SPEC_USER_TMPL.format(
             statement=(getattr(claim, "statement", "") or "")[:500],
@@ -192,6 +245,8 @@ def assess(claim, module_code: str, spec: dict | None = None,
         system += _PREDICTIVE_REGRESSION_GUIDANCE
     elif claim_type == "factor_spanning":
         system += _FACTOR_SPANNING_GUIDANCE
+    elif claim_type == "relative_sharpe":
+        system += _RELATIVE_SHARPE_GUIDANCE
     elif claim_type == "cross_sectional_sort":
         system += _CROSS_SECTIONAL_SORT_GUIDANCE
     elif claim_type == "event_study":
@@ -200,6 +255,10 @@ def assess(claim, module_code: str, spec: dict | None = None,
         system += _FORECAST_SKILL_GUIDANCE
     elif claim_type == "formulaic_signal":
         system += _FORMULAIC_SIGNAL_GUIDANCE
+    elif claim_type == "cross_sectional_alpha":
+        system += _CROSS_SECTIONAL_ALPHA_GUIDANCE
+    elif claim_type == "relationship_signal":
+        system += _RELATIONSHIP_SIGNAL_GUIDANCE
     try:
         parsed, response = llm.call_json(
             role,
@@ -209,7 +268,8 @@ def assess(claim, module_code: str, spec: dict | None = None,
         )
         if not isinstance(parsed, dict) or "faithful" not in parsed:
             return {"faithful": False, "verified": False, "confidence": 0.0, "divergences": [],
-                    "note": "fidelity check inconclusive", "independent_verifier": False}
+                    "note": "fidelity check inconclusive", "independent_verifier": False,
+                    "verifier_degraded": False, "independence_required_unmet": False}
         confidence = float(parsed.get("confidence", 0.0) or 0.0)
         faithful = bool(parsed.get("faithful"))
         result = {
@@ -219,18 +279,85 @@ def assess(claim, module_code: str, spec: dict | None = None,
             "divergences": (parsed.get("divergences") or [])[:5],
             "note": str(parsed.get("note", ""))[:240],
             "independent_verifier": bool(getattr(response, "independent_verifier", False)),
+            "verifier_degraded": bool(getattr(response, "verifier_degraded", False)),
+            "independence_required_unmet": False,
         }
-        result = _provided_series_statistic_backstop(result, claim_type, spec)
-        result = _event_market_strategy_backstop(result, claim_type, spec)
-        result = _predictive_regression_backstop(result, claim_type, spec, claim)
-        result = _factor_spanning_backstop(result, claim_type, spec, claim)
-        result = _cross_sectional_sort_backstop(result, claim_type, spec, claim)
-        result = _event_study_backstop(result, claim_type, spec, claim)
-        result = _forecast_skill_backstop(result, claim_type, spec, claim)
-        return _formulaic_signal_backstop(result, claim_type, spec, claim)
+        result = _apply_backstop_chain(result, claim_type, spec, claim)
+        if getattr(response, "verifier_degraded", False):
+            result["verified"] = False
+            result["independent_verifier"] = False
+            result["verifier_degraded"] = True
+            result["note"] = (
+                "configured independent verifier unavailable; fidelity inconclusive "
+                "(not self-certified)"
+            )
+        if (
+            config.REQUIRE_INDEPENDENT_VERIFIER
+            and not config.WAIVE_VERIFIER_INDEPENDENCE
+            and not result.get("independent_verifier", False)
+        ):
+            result["verified"] = False
+            result["independence_required_unmet"] = True
+            result["note"] = (
+                "independent verifier required (PENROSE_REQUIRE_INDEPENDENT_VERIFIER=1) but "
+                "this fidelity check was not independent; inconclusive"
+            )
+        else:
+            result["independence_required_unmet"] = False
+        return result
+    except FutureCancelledError:
+        raise
     except Exception as e:  # noqa: BLE001 — inconclusive is contained, never promoted to faithful
+        failure = FidelityUncertain(cause=e)
+        logging.getLogger("penrose.audit").error(
+            "fidelity provider failed",
+            exc_info=(type(e), e, e.__traceback__),
+        )
         return {"faithful": False, "verified": False, "confidence": 0.0, "divergences": [],
-                "note": f"fidelity check errored: {e}", "independent_verifier": False}
+                "note": f"fidelity check errored: {failure.operator_message}",
+                "independent_verifier": False, "verifier_degraded": False,
+                "independence_required_unmet": False}
+
+
+def assess_deterministic(claim, spec: dict | None = None) -> dict:
+    """Recheck fidelity from deterministic structural backstops only.
+
+    Replay must not depend on a live verifier. Anything the structural checks cannot prove
+    remains unverified and therefore cannot enter the corpus.
+    """
+    baseline = {
+        "faithful": False,
+        "verified": False,
+        "confidence": 0.0,
+        "divergences": [],
+        "note": "deterministic replay fidelity recheck",
+        "independent_verifier": False,
+        "independence_required_unmet": False,
+    }
+    try:
+        claim_type = str(
+            (spec or {}).get("claim_type")
+            or getattr(claim, "resolved_claim_type", "")
+            or ""
+        )
+        if not claim_type:
+            try:
+                claim_type = fidelity_memory.classify_claim_type(claim)
+            except Exception:  # noqa: BLE001 - replay fidelity fails closed to the default
+                claim_type = ""
+        result = _apply_backstop_chain(dict(baseline), claim_type, spec, claim)
+        if result.get("faithful") is True:
+            result["confidence"] = 1.0
+            result["verified"] = True
+            result["fidelity_provenance"] = "replay-deterministic-structural"
+        else:
+            result["faithful"] = False
+            result["verified"] = False
+            result["fidelity_provenance"] = "replay-deterministic-unverified"
+        return result
+    except Exception:  # noqa: BLE001 - replay fidelity is always fail closed
+        baseline["fidelity_provenance"] = "replay-deterministic-error"
+        return baseline
 
 
 _PROVIDED_SERIES_GATE_KEY_MARKERS = (
@@ -400,6 +527,57 @@ def _formulaic_signal_backstop(result: dict, claim_type: str,
     suffix = (
         "formulaic_signal fidelity block overridden structurally: DSL parses under "
         "the audited operator table and inputs exactly match formula/trade/funding series"
+    )
+    out["note"] = (f"{note}; {suffix}" if note else suffix)[:240]
+    return out
+
+
+def _cross_sectional_alpha_fields(spec: dict | None) -> set[str] | None:
+    if not isinstance(spec, dict):
+        return None
+    try:
+        from . import cross_sectional_alpha
+
+        return cross_sectional_alpha.referenced_fields(
+            str(spec.get("formula") or spec.get("alpha") or "")
+        )
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _is_deterministic_cross_sectional_alpha_spec(spec: dict | None) -> bool:
+    if not isinstance(spec, dict):
+        return False
+    if spec.get("claim_type") != "cross_sectional_alpha":
+        return False
+    if not str(spec.get("formula") or spec.get("alpha") or "").strip():
+        return False
+    fields = _cross_sectional_alpha_fields(spec)
+    if fields is None:
+        return False
+    universe = spec.get("universe") or ["btc", "eth", "sol", "bnb", "xrp", "doge"]
+    if [str(x).lower() for x in universe] != ["btc", "eth", "sol", "bnb", "xrp", "doge"]:
+        return False
+    return True
+
+
+def _cross_sectional_alpha_backstop(result: dict, claim_type: str,
+                                    spec: dict | None = None, claim=None) -> dict:
+    del claim
+    if claim_type != "cross_sectional_alpha" or result.get("faithful") is not False:
+        return result
+    if not _is_deterministic_cross_sectional_alpha_spec(spec):
+        return result
+    out = dict(result)
+    out["faithful"] = True
+    out["verified"] = (
+        float(out.get("confidence", 0.0) or 0.0) >= config.FIDELITY_KILL_CONFIDENCE
+    )
+    out["cross_sectional_alpha_fidelity_override"] = "deterministic_formula_structural"
+    note = str(out.get("note", "") or "").strip()
+    suffix = (
+        "cross_sectional_alpha fidelity block overridden structurally: formula parses "
+        "under the audited WorldQuant operator table with fixed six-perp universe"
     )
     out["note"] = (f"{note}; {suffix}" if note else suffix)[:240]
     return out
@@ -890,6 +1068,91 @@ def _factor_spanning_backstop(result: dict, claim_type: str,
     suffix = (
         "factor_spanning fidelity block overridden structurally: deterministic template "
         "with declared candidate, benchmark set, IS-frozen betas, and no trading overlay"
+    )
+    out["note"] = (f"{note}; {suffix}" if note else suffix)[:240]
+    return out
+
+
+_RELATIVE_SHARPE_FORMULA = (
+    "candidate - (sigma_candidate_is / sigma_benchmark_is) * benchmark"
+)
+
+
+def _is_deterministic_relative_sharpe_spec(spec: dict | None) -> bool:
+    if not isinstance(spec, dict):
+        return False
+    if spec.get("claim_type") != "relative_sharpe":
+        return False
+    if spec.get("_llm_mode") != "deterministic-template":
+        return False
+    inputs = spec.get("inputs")
+    if not isinstance(inputs, list) or len(inputs) != 2:
+        return False
+    candidate = _series_ref_name(spec.get("candidate") or inputs[0])
+    benchmark = _series_ref_name(spec.get("benchmark") or inputs[1])
+    input_names = [_series_ref_name(value) for value in inputs]
+    if not candidate or not benchmark or candidate == benchmark:
+        return False
+    if input_names != [candidate, benchmark]:
+        return False
+    if str(spec.get("estimator") or "").lower() != "is_frozen_vol_match":
+        return False
+    if str(spec.get("vol_match_formula") or "").strip() != _RELATIVE_SHARPE_FORMULA:
+        return False
+    if _provided_series_has_added_gate_field(spec):
+        return False
+    return True
+
+
+def _relative_sharpe_correspondence_verified(claim, spec: dict | None) -> bool:
+    if not isinstance(spec, dict):
+        return False
+    inputs = spec.get("inputs") or []
+    if len(inputs) != 2:
+        return False
+    candidate = spec.get("candidate") or inputs[0]
+    benchmark = spec.get("benchmark") or inputs[1]
+    text = _regression_claim_text(claim, spec)
+    if not fidelity_memory._has_structural_relative_sharpe_signature(text):
+        return False
+    provenance = spec.get("binding_provenance") or {}
+    if isinstance(provenance, dict) and provenance:
+        for role, value in (("candidate", candidate), ("benchmark", benchmark)):
+            role_prov = provenance.get(role)
+            if not isinstance(role_prov, dict):
+                return False
+            if str(role_prov.get("kind") or "").lower() == "unresolved":
+                return False
+            if not _binding_matches_spec_value(role_prov, value):
+                return False
+            if not _binding_score_ok(role_prov):
+                return False
+        return True
+    text_norm = _norm_var(text)
+    return (
+        _contains_var(text_norm, _series_ref_name(candidate))
+        and _contains_var(text_norm, _series_ref_name(benchmark))
+    )
+
+
+def _relative_sharpe_backstop(result: dict, claim_type: str,
+                              spec: dict | None = None, claim=None) -> dict:
+    if claim_type != "relative_sharpe" or result.get("faithful") is not False:
+        return result
+    if not _is_deterministic_relative_sharpe_spec(spec):
+        return result
+    if not _relative_sharpe_correspondence_verified(claim, spec):
+        return result
+    out = dict(result)
+    out["faithful"] = True
+    out["verified"] = (
+        float(out.get("confidence", 0.0) or 0.0) >= config.FIDELITY_KILL_CONFIDENCE
+    )
+    out["relative_sharpe_fidelity_override"] = "deterministic_template_structural"
+    note = str(out.get("note", "") or "").strip()
+    suffix = (
+        "relative_sharpe fidelity block overridden structurally: exactly two declared legs, "
+        "IS-frozen volatility match, and the canonical signed spread"
     )
     out["note"] = (f"{note}; {suffix}" if note else suffix)[:240]
     return out

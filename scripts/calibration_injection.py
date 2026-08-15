@@ -156,4 +156,10 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    from penrose.script_guard import run_guarded
+
+    run_guarded(
+        main,
+        label="calibrate injection",
+        hint="This control needs the market-data bundle; see the README data setup.",
+    )

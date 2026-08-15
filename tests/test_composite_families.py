@@ -184,7 +184,8 @@ def test_missing_or_unparseable_strategy_family_falls_back_to_domain_behavior():
     principle = principles[0]
     assert principle["family_level"] == "domain"
     assert principle["domain"] == "funding-carry"
-    assert principle["principle_id"] == "principle-funding-carry-in_sample_only"
+    assert principle["principle_id"].startswith("principle-")
+    assert principle["principle_key"] == "principle-funding-carry-in_sample_only"
 
 
 def test_structured_family_distillation_stays_propose_only(tmp_path, monkeypatch):

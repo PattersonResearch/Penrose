@@ -7,8 +7,16 @@ from typing import Any
 
 import pandas as pd
 
+from .. import semantics
+from ..data_access import (
+    DataAccessAuthority,
+    active_data_access,
+    authorized_datetime_mask,
+    reseal_authorized_datetimes,
+)
+from ..failures import DataUnavailable
 
-class EventCalendarDataUnavailable(RuntimeError):
+class EventCalendarDataUnavailable(DataUnavailable):
     """Raised for declared event calendars that cannot be loaded."""
 
 
@@ -34,7 +42,8 @@ _PATH_KEYS = (
 _DATE_COLUMNS = ("date", "event_date", "event_time", "timestamp", "time", "datetime")
 
 
-def load_event_calendar(spec: dict, data_dir) -> EventCalendar:
+def load_event_calendar(spec: dict, data_dir, *,
+                        access: DataAccessAuthority | None = None) -> EventCalendar:
     """Build an ``EventCalendar`` from a declared CSV/parquet/json table.
 
     ``spec`` may declare the calendar either at top level or under
@@ -43,7 +52,7 @@ def load_event_calendar(spec: dict, data_dir) -> EventCalendar:
     ``data_unavailable:`` reason so callers route to ``needs_data``.
     """
     cfg = _event_calendar_cfg(spec)
-    path = _declared_path(cfg, data_dir)
+    path = semantics.resolve_declared_path(cfg, data_dir, _PATH_KEYS)
     if path is None:
         raise EventCalendarDataUnavailable("data_unavailable: event_calendar")
     if not path.exists():
@@ -51,12 +60,17 @@ def load_event_calendar(spec: dict, data_dir) -> EventCalendar:
     try:
         raw = _read_table(path)
         dates = _event_dates(raw, cfg)
+        authority = active_data_access(access)
+        dates = dates[authorized_datetime_mask(dates, authority)]
+        reseal_authorized_datetimes(dates, authority, label="event calendar")
     except EventCalendarDataUnavailable:
         raise
-    except Exception as exc:  # noqa: BLE001
+    except (ImportError, KeyError, OSError, TypeError, ValueError) as exc:
         raise EventCalendarDataUnavailable(
-            f"data_unavailable: event_calendar {path}: {type(exc).__name__}: {exc}"
-        ) from None
+            "data_unavailable: event_calendar",
+            audit_detail={"path": path, "error": exc},
+            cause=exc,
+        ) from exc
     if len(dates) == 0:
         raise EventCalendarDataUnavailable(f"data_unavailable: event_calendar empty {path}")
     name = str(cfg.get("name") or path.stem or "event_calendar")
@@ -74,20 +88,6 @@ def _event_calendar_cfg(spec: dict | None) -> dict:
     if cfg:
         return {"path": str(cfg)}
     return dict(spec)
-
-
-def _declared_path(cfg: dict, data_dir) -> Path | None:
-    raw = None
-    for key in _PATH_KEYS:
-        if cfg.get(key):
-            raw = cfg.get(key)
-            break
-    if raw is None:
-        return None
-    path = Path(str(raw)).expanduser()
-    if not path.is_absolute():
-        path = Path(data_dir) / path
-    return path
 
 
 def _read_table(path: Path) -> pd.DataFrame:

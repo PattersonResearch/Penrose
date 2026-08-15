@@ -8,7 +8,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from .. import config
+from .. import config, semantics
 from ..data.event_calendar_load import (
     EventCalendarDataUnavailable,
     load_event_calendar,
@@ -95,16 +95,6 @@ def _baseline_name(value: Any) -> str:
     if text in {"market", "market_model", "ols_market_model"}:
         return "market_model"
     return "mean_adjusted"
-
-
-def _utc_indexed(series: pd.Series) -> pd.Series:
-    out = series.sort_index(kind="mergesort")
-    idx = pd.DatetimeIndex(out.index)
-    if idx.tz is None:
-        idx = idx.tz_localize("UTC")
-    else:
-        idx = idx.tz_convert("UTC")
-    return pd.Series(out.to_numpy(dtype="float64"), index=idx, name=out.name)
 
 
 def _event_positions(index: pd.DatetimeIndex, event_date: pd.Timestamp,
@@ -252,7 +242,7 @@ class EventStudyModule:
         returns = _finite_datetime_series(raw_returns) if raw_returns is not None else None
         if returns is None:
             return {"ok": False, "reason": f"data_unavailable: {return_name}"}
-        returns = _utc_indexed(returns)
+        returns = semantics.normalize_utc_indexed_series(returns)
         event_window = _parse_window(self.spec.get("window") or self.spec.get("event_window"), (0, 5))
         estimation_window = _parse_estimation_window(
             self.spec.get("estimation_window") or self.spec.get("baseline_window")
@@ -269,9 +259,13 @@ class EventStudyModule:
             market = _finite_datetime_series(raw_market) if raw_market is not None else None
             if market is None:
                 return {"ok": False, "reason": f"data_unavailable: {market_name}"}
-            market = _utc_indexed(market)
+            market = semantics.normalize_utc_indexed_series(market)
         try:
-            calendar = load_event_calendar(self.spec, self.spec.get("data_dir") or config.DATA_DIR)
+            calendar = load_event_calendar(
+                self.spec,
+                self.spec.get("data_dir") or config.DATA_DIR,
+                access=getattr(bundle, "_data_access_authority", None),
+            )
         except EventCalendarDataUnavailable as exc:
             return {"ok": False, "reason": str(exc)}
         try:

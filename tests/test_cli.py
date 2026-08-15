@@ -36,7 +36,7 @@ def test_run_json_prints_one_parseable_object(tmp_path, monkeypatch, capsys):
 
 
 def test_run_claims_loads_claim_objects_and_bypasses_extraction(tmp_path, monkeypatch, capsys):
-    from penrose import cli
+    from penrose import cli, config
     from penrose.pipeline import extract
     from penrose.pipeline import run as runmod
 
@@ -79,6 +79,8 @@ def test_run_claims_loads_claim_objects_and_bypasses_extraction(tmp_path, monkey
     out = json.loads(capsys.readouterr().out)
     assert out["verdicts"] == [{"claim_id": "injected-c1", "verdict": "needs_data",
                                 "kill_reason": None}]
+    assert str(config.DATA_DIR) in out["data_help"]
+    assert "make init" in out["data_help"]
 
 
 def test_run_claims_malformed_file_errors_gracefully(tmp_path, capsys):
@@ -103,6 +105,50 @@ def test_run_claims_malformed_file_errors_gracefully(tmp_path, capsys):
     schema_error = capsys.readouterr().out
     assert schema_error.startswith("penrose: claims file invalid: claim 1 missing required field")
     assert "Traceback" not in schema_error
+
+
+def test_run_claims_rejects_engine_managed_fields(tmp_path, capsys):
+    """Audit R-1: `Claim(**payload)` in the --claims loader accepts any known dataclass
+    field, so without an explicit denylist an external claims.json could set
+    cohort_authoritative and claim the confirmation-only re-adjudication privilege
+    (declared search_cohort_id/search_denominator honored instead of overwritten)."""
+    from penrose import cli
+    from penrose.brain import ENGINE_MANAGED_FIELDS
+
+    assert "cohort_authoritative" in ENGINE_MANAGED_FIELDS
+    claims_path = tmp_path / "claims.json"
+    claims_path.write_text(json.dumps([{
+        "claim_id": "sneaky-c1",
+        "statement": "s", "mechanism": "m", "scope": "BTC", "horizon": "1d",
+        "source_span": "s", "claimed_metric_quote": "", "applicable_strategy_class": "x",
+        "cohort_authoritative": True,
+        "search_cohort_id": "fake-cohort",
+        "search_denominator": 1,
+    }]))
+    assert cli.main(["run", "--claims", str(claims_path)]) == 1
+    out = capsys.readouterr().out
+    assert "engine-managed field(s): cohort_authoritative" in out
+    assert "Traceback" not in out
+
+
+def test_unknown_cli_defect_returns_stable_safe_engine_error(monkeypatch, capsys):
+    from penrose import cli
+
+    secret = "sk-" + "private-cli-secret"
+
+    def fail(_args):
+        raise KeyError(f"defect at /private/tmp/cli.json with {secret}")
+
+    monkeypatch.setattr(cli, "_cmd_status", fail)
+    outputs = []
+    for _ in range(2):
+        assert cli.main(["status"]) == 1
+        outputs.append(capsys.readouterr().out)
+
+    assert outputs[0] == outputs[1]
+    assert "eng-" in outputs[0]
+    assert secret not in outputs[0]
+    assert "/private/tmp/cli.json" not in outputs[0]
 
 
 def test_run_without_new_flags_preserves_pipeline_run_delegation(monkeypatch):

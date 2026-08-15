@@ -2,21 +2,21 @@
 
 > **Maturity status (read this first).** Penrose has two tiers, and they are at very different stages.
 >
-> - **The Referee — shipping and validated.** The falsification engine (multiple-testing deflation,
+> - **The Referee - shipping and validated.** The falsification engine (multiple-testing deflation,
 >   power-aware verdicts, the discovery/confirmation firewall, the honesty-calibration battery) is built,
 >   tested, and demonstrated end-to-end (see `WORKED_EXAMPLE.md`: the same return series earns different
 >   verdicts under different search lineages). **This is the product today.**
-> - **The Scientist & Synthesizer — R&D, engineering-in-place, generative quality UNPROVEN.** The pieces
+> - **The Scientist & Synthesizer - R&D, engineering-in-place, generative quality UNPROVEN.** The pieces
 >   that extract principles from the corpus of past kills and form *new candidate hypotheses* exist and
->   are calibrated against noise (a noise corpus yields **0** confirmed survivors — it does not
->   hallucinate). But the actual generative claim — that accumulated kills produce candidate hypotheses
->   that survive independent confirmation and beat a naive guess — has **not** been tested, because it
+>   are calibrated against noise (a noise corpus yields **0** confirmed survivors - it does not
+>   hallucinate). But the actual generative claim - that accumulated kills produce candidate hypotheses
+>   that survive independent confirmation and beat a naive guess - has **not** been tested, because it
 >   requires a deep corpus of real kills that does not yet exist (today: ~8 concepts, 0 promoted
 >   principles). Treat everything below about the Synthesizer as a research direction, not a delivered
 >   capability.
 >
 > Penrose forms **candidate hypotheses from the corpus of kills**. It does **not** find alpha, and nothing
-> it generates is "alpha" — a candidate that survives confirmation is "research-supported," still subject
+> it generates is "alpha" - a candidate that survives confirmation is "research-supported," still subject
 > to human P9 review.
 
 ## Why not just backtest the strategy?
@@ -39,7 +39,7 @@ historical data. Penrose asks a larger set of questions:
 - What can be learned from this experiment and reused in future research?
 
 The backtest is evidence. Penrose audits the chain of reasoning from idea, to implementation, to
-evidence, to conclusion—and uses what survives that audit to make the next research cycle smarter.
+evidence, to conclusion, and uses what survives that audit to make the next research cycle smarter.
 
 ## Penrose is larger than its referee
 
@@ -49,7 +49,7 @@ falsification is the quality-control mechanism, not the full product.
 The larger system is:
 
 > A self-correcting quantitative research engine that turns experiments into reusable market
-> knowledge and uses that knowledge to generate new candidate hypotheses (never "alpha" — candidates
+> knowledge and uses that knowledge to generate new candidate hypotheses (never "alpha" - candidates
 > to be tested, not winners).
 
 Its complete loop is:
@@ -313,28 +313,28 @@ until “out of sample” becomes training data with extra steps.
 
 Most backtesting systems operate at one of the first three levels:
 
-### Level 0 — No memory
+### Level 0 - No memory
 
 Run a backtest and display the results.
 
-### Level 1 — Result memory
+### Level 1 - Result memory
 
 Save strategies, parameters, metrics, and charts.
 
-### Level 2 — Optimization memory
+### Level 2 - Optimization memory
 
 Use previous scores to search nearby parameter combinations.
 
-### Level 3 — Experimental memory
+### Level 3 - Experimental memory
 
 Remember attempted variants, data lineage, search history, failures, and evidentiary strength.
 
-### Level 4 — Conceptual memory
+### Level 4 - Conceptual memory
 
 Extract mechanisms, regime conditions, alternative explanations, contradictions, and reusable
 principles.
 
-### Level 5 — Generative research memory
+### Level 5 - Generative research memory
 
 Use those principles and failure patterns to propose materially new hypotheses.
 
@@ -577,8 +577,8 @@ The product test is:
 
 If not, it is a better backtester.
 
-If yes—because of search lineage, preregistration, fidelity, provenance, power, and evidence
-independence—it is a research-validation system.
+If yes, because of search lineage, preregistration, fidelity, provenance, power, and evidence
+independence, it is a research-validation system.
 
 A second test is:
 
@@ -691,7 +691,7 @@ market concepts. Its generative output is evidence-informed candidate alpha.
 
 ### The durable distinction
 
-> Backtesters optimize strategies. Penrose compounds market knowledge—and uses it to invent new
+> Backtesters optimize strategies. Penrose compounds market knowledge, and uses it to invent new
 > strategies.
 
 ### The research loop

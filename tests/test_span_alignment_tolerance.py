@@ -36,7 +36,7 @@ def test_span_preserves_whitespace_tolerance():
     assert span_in_text(span, source)
 
 
-def test_span_accepts_non_contiguous_fully_verbatim_sentences():
+def test_span_rejects_assembled_non_contiguous_sentences():
     source = (
         "Entry day t+1 buys the breakout above the prior twenty day high. "
         "Position sizing is capped at one unit and fees are deducted daily. "
@@ -47,7 +47,7 @@ def test_span_accepts_non_contiguous_fully_verbatim_sentences():
         "Exit closes the position at the close of day t+2."
     )
 
-    assert span_in_text(span, source)
+    assert not span_in_text(span, source)
 
 
 def test_span_rejects_fabricated_words_and_numbers():

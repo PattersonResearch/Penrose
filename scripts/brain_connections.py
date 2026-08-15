@@ -1,7 +1,8 @@
 """Test/run the brain connection-discovery on penrose's real verdict corpus.
 
-Loads analysis_index.jsonl (the live verdict corpus) -> normalized Records -> advisory connections
-(clusters / cross-domain links / power-aware principles / similarity edges). Writes
+Loads the latest-live decisions corpus (supplemented by analysis_index.jsonl) -> normalized
+Records -> advisory connections (clusters / cross-domain links / power-aware principles /
+similarity edges). Writes
 dashboard/connections.json for the UI and prints a summary. INFORM-NEVER-GATE: pure read-only.
 
 Run:  python scripts/brain_connections.py [--cz]
@@ -10,42 +11,39 @@ Run:  python scripts/brain_connections.py [--cz]
 """
 from __future__ import annotations
 
-import json
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "src"))
-sys.path.insert(0, str(ROOT))
+REPO_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO_ROOT / "src"))
+sys.path.insert(0, str(REPO_ROOT))
 
 from penrose import brain_connect as BC      # noqa: E402
+from penrose import connections_snapshot     # noqa: E402
 from penrose.brain_connect import Record     # noqa: E402
+from penrose.runtime import RuntimeContext   # noqa: E402
 
+def load_live_corpus(
+    analysis_path: Path | None = None,
+    *,
+    corpus_epoch_id: str | None = None,
+    context: RuntimeContext | None = None,
+) -> list[Record]:
+    """Load the effective latest-live advisory corpus, optionally narrowed to one epoch.
 
-def _read_jsonl(p: Path) -> list[dict]:
-    if not p.exists():
-        return []
-    return [json.loads(l) for l in p.read_text().splitlines() if l.strip()]
+    Decisions are the identity/supersession authority; analysis rows only supplement them.
+    This is the same reader generation freshness checks use, so an operator dashboard rebuild
+    cannot immediately create a view that generation considers stale.
+    """
+    from penrose.learning import load_decision_records
 
-
-def load_live_corpus() -> list[Record]:
-    rows = _read_jsonl(ROOT / "reports" / "analysis_index.jsonl")
-    rows = list({r.get("claim_id"): r for r in rows}.values())   # dedup re-runs (keep latest)
-    recs = []
-    for r in rows:
-        kr = r.get("kill_reason")
-        verdict = r.get("verdict")
-        text = f"{r.get('statement','')} {r.get('source_title','')}"
-        metrics = r.get("metrics") or {}
-        data_prov = r.get("data_provenance") if isinstance(r.get("data_provenance"), dict) else {}
-        recs.append(Record(
-            id=str(r.get("claim_id")), domain=BC.infer_domain(text),
-            verdict=verdict, kill_reason=kr, statement=r.get("statement", "")[:240],
-            structural=(verdict == "kill" and kr in BC.STRUCTURAL_KILLS),
-            power_sufficient=metrics.get("power_sufficient"),
-            date=r.get("run_at", ""), synthetic=bool(r.get("synthetic")),
-            strategy_family=data_prov.get("strategy_family_structured")))
-    return recs
+    context = context or RuntimeContext.from_config()
+    return load_decision_records(
+        context.paths.decisions_log,
+        analysis_path or context.paths.analysis_index,
+        corpus_epoch_id=corpus_epoch_id,
+        context=context,
+    )
 
 
 def load_cz_corpus() -> list[Record]:
@@ -67,17 +65,18 @@ def load_cz_corpus() -> list[Record]:
     doc = pd.read_parquet(lit / "signal_doc.parquet").set_index("Acronym")
     catcol = "Cat.Economic" if "Cat.Economic" in doc.columns else None
     names = [c for c in panel.columns if panel[c].notna().sum() >= 30]
-    tmp = Path("/tmp/_bc_cz.tsv"); old = P7.LEDGER; P7.LEDGER = tmp; tmp.unlink(missing_ok=True)
+    tmp_root = Path(tempfile.mkdtemp(prefix="penrose-bc-cz-"))
+    cz_context = RuntimeContext.from_root(tmp_root)
     recs = []
     try:
         for nm in names:
             net = panel[nm].dropna()
             P7.run_backtest(nm, net, pd.Series(1.0, index=net.index), 12.0, cost_frac=0.0,
-                            family="cz::x", log=True)
+                            family="cz::x", log=True, context=cz_context)
         for nm in names:
             net = panel[nm].dropna()
             bt = P7.run_backtest(nm, net, pd.Series(1.0, index=net.index), 12.0, cost_frac=0.0,
-                                 family="cz::x", log=False)
+                                 family="cz::x", log=False, context=cz_context)
             c = Claim(claim_id=nm, statement="", mechanism="", scope="", horizon="",
                       source_id="cz", source_span="", claimed_metric_quote="", applicable_strategy_class="cz")
             d = stages.p8_verdict(c, bt, {}, False)
@@ -86,12 +85,13 @@ def load_cz_corpus() -> list[Record]:
                                statement=nm, structural=(d.verdict == "kill" and d.kill_reason in BC.STRUCTURAL_KILLS),
                                power_sufficient=d.metrics.get("power_sufficient"), date="2024-12-31"))
     finally:
-        P7.LEDGER = old; tmp.unlink(missing_ok=True)
+        import shutil
+        shutil.rmtree(tmp_root, ignore_errors=True)
     return recs
 
 
-def _report(label: str, recs: list[Record]):
-    c = BC.discover(recs)
+def _report(label: str, recs: list[Record], *, prior_principles: list[dict] | None = None):
+    c = BC.discover(recs, prior_principles=prior_principles)
     print(f"\n===== CONNECTIONS: {label} =====")
     print(f"corpus: {c.stats['n_records']} records | {c.stats['n_structural_kills']} structural kills | "
           f"{c.stats['n_underpowered']} underpowered | verdicts={c.stats['verdicts']}")
@@ -111,14 +111,24 @@ def _report(label: str, recs: list[Record]):
     return c
 
 
-def main():
-    live = load_live_corpus()
-    c = _report("LIVE penrose corpus (analysis_index)", live)
-    (ROOT / "dashboard" / "connections.json").write_text(json.dumps({
+def main(argv: list[str] | None = None, *, context: RuntimeContext | None = None):
+    context = context or RuntimeContext.from_config()
+    argv = sys.argv[1:] if argv is None else argv
+    live = load_live_corpus(context=context)
+    previous = connections_snapshot.read_connections(context.paths.connections_json)
+    c = _report(
+        "LIVE penrose corpus (analysis_index)",
+        live,
+        prior_principles=connections_snapshot.principles(previous),
+    )
+    snapshot = connections_snapshot.write_connections({
         "failure_clusters": c.failure_clusters, "cross_domain": c.cross_domain,
-        "principles": c.principles, "similarity_links": c.similarity_links, "stats": c.stats}, indent=2))
-    print("\nwrote dashboard/connections.json (live corpus)")
-    if "--cz" in sys.argv:
+        "principles": c.principles, "contrastive": c.contrastive,
+        "similarity_links": c.similarity_links, "stats": c.stats,
+    }, records=live, connections_path=context.paths.connections_json,
+        snapshots_dir=context.paths.connections_snapshots)
+    print(f"\nwrote dashboard/connections.json (live corpus); snapshot={snapshot['snapshot_path']}")
+    if "--cz" in argv:
         _report("Chen-Zimmermann 212-anomaly corpus (richer)", load_cz_corpus())
     print("\nINFORM-NEVER-GATE check: this is advisory output; no verdict was created or changed.")
 

@@ -4,7 +4,7 @@ from copy import deepcopy
 
 
 GRAPH = {"nodes": [{"node_id": "cross-1", "level": "cross_family_mechanism"}]}
-CAPABILITIES = {"series": ["funding_btc", "spot_btc"]}
+CAPABILITIES = {"series": ["funding_btc", "spot_btc"], "catalog_available": True}
 
 
 def _candidate() -> dict:
@@ -76,16 +76,21 @@ def test_signal_with_undeclared_identifier_is_not_reconstructable():
     assert "undeclared signal identifier" in normalized[0]["reconstructable_reason"]
 
 
-def test_missing_capabilities_fails_open_for_series_resolution_only():
+def test_missing_capabilities_fails_closed_for_series_resolution_only():
     from penrose.synthesize import normalize
 
     raw = deepcopy(_candidate())
     raw["spec"]["series"] = ["not_in_a_manifest"]
     raw["spec"]["signal"] = "zscore(not_in_a_manifest, window)"
-    _claims, normalized = normalize("synth-r", [raw], GRAPH, {})
+    _claims, normalized = normalize(
+        "synth-r", [raw], GRAPH, {"series": [], "catalog_available": False})
 
-    assert normalized[0]["reconstructable"] is True
-    assert normalized[0]["admitted"] is True
+    row = normalized[0]
+    assert row["reconstructable"] is False
+    assert row["reconstructable_reason"].startswith("capabilities_unavailable:")
+    assert row["admitted"] is False
+    assert row["raw"] == raw
+    assert row["pipeline_spec"] is None
 
 
 def test_reconstructability_rejects_semantically_vacuous_specs():

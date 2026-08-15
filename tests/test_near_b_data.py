@@ -90,22 +90,6 @@ def test_panel_adapter_fails_open_on_missing_column_and_empty_filter(tmp_path, m
     assert loader.load_series("empty_filter") is None
 
 
-def _isolate_run_outputs(monkeypatch, tmp_path):
-    from penrose import config
-
-    monkeypatch.setattr(config, "ROOT", tmp_path)
-    monkeypatch.setattr(config, "ARCHIVES", tmp_path / "archives")
-    monkeypatch.setattr(config, "REPORTS", tmp_path / "reports")
-    monkeypatch.setattr(config, "REVIEW_QUEUE", tmp_path / "review_queue.jsonl")
-    monkeypatch.setattr(config, "DATA_REQUESTS", tmp_path / "data_requests.jsonl")
-    monkeypatch.setattr(config, "DECISIONS_LOG", tmp_path / "decisions.jsonl")
-    monkeypatch.setattr(config, "PROCESSED_PAPERS", tmp_path / "processed_papers.json")
-    monkeypatch.setattr(config, "PROGRESS_JSON", tmp_path / "dashboard" / "progress.json")
-    monkeypatch.setattr(config, "LIVE_JSON", tmp_path / "dashboard" / "live.json")
-    monkeypatch.setattr(config, "ANALYSIS_INDEX", tmp_path / "reports" / "analysis_index.jsonl")
-    monkeypatch.setattr(config, "MODULES", tmp_path / "modules")
-
-
 class _UnitVendor:
     NAME = "unitvendor"
     PROVENANCE_GRADE = "as_displayed"
@@ -146,7 +130,8 @@ def _run_single_claim(tmp_path, monkeypatch, module):
     from penrose.data.contract import DataBundle
     from penrose.pipeline import run as runmod
 
-    _isolate_run_outputs(monkeypatch, tmp_path)
+    import conftest
+    conftest.apply_isolated_outputs(monkeypatch, tmp_path)
     paper = tmp_path / "paper.md"
     paper.write_text("Daily test series predicts returns over one day.")
     claim = Claim(
@@ -167,7 +152,7 @@ def _run_single_claim(tmp_path, monkeypatch, module):
         "dsr": 0.1, "psr": 0.1, "n_oos": 3, "bars_per_year": 252.0,
         "three_fold": {}, "bootstrap": {}, "permutation": {}, "regime": {},
     })
-    monkeypatch.setattr(runmod.stages, "p8_verdict", lambda claim, bt, holdout, synthetic: Decision(
+    monkeypatch.setattr(runmod.stages, "p8_verdict", lambda claim, bt, holdout, synthetic, *, module=None, trace=None: Decision(
         decision_id=f"{claim.claim_id}-d1", claim_id=claim.claim_id,
         verdict="watch", kill_reason=None, rationale="unit verdict", metrics={}))
     monkeypatch.setattr(runmod.stages, "propose_principle", lambda decisions: None)
@@ -193,7 +178,8 @@ def test_needs_data_auto_fetches_resolvable_series_and_retests(tmp_path, monkeyp
 
     out = _run_single_claim(tmp_path, monkeypatch, module)
 
-    assert out["decisions"] == [{"claim_id": "near-b-c1", "verdict": "watch", "kill_reason": None}]
+    assert out["decisions"] == [{"claim_id": "near-b-c1", "verdict": "watch",
+                                 "execution_evidence": "modeled", "kill_reason": None}]
     assert module.calls == 2
     assert vendor.calls == 1
     assert "unit_test_vendor_series" in out["provenance"]

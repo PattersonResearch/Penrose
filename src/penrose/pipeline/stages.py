@@ -15,10 +15,39 @@ try:
 except ModuleNotFoundError:
     norm = None
 
-from .. import config
-from ..brain import Claim, Decision, Principle, BrainReader, source_is_unanchored
+from collections.abc import Mapping
+
+from .. import config, constraint_ledger
+from ..brain import (
+    BrainReader,
+    Claim,
+    Decision,
+    EXECUTION_EVIDENCE_SUPPORTS_RESEARCH,
+    Principle,
+    derive_execution_evidence,
+    source_is_unanchored,
+)
 from .. import stats as H        # vendored DSR/Sharpe/capacity — penrose is self-contained
 from . import fidelity_memory
+from .execution_realism import (
+    BOOK_REPLAY_LIMITATION,
+    book_replay_decision_effect,
+    decision_availability,
+    execution_hazards,
+)
+from .p8_rules import (
+    RuleTrace,
+    VerdictState,
+    append_first_match_phase,
+    append_rule_result,
+    assert_typed_full_matches_legacy,
+    apply_execution_typing_quarantine,
+    cost_contingency_detail,
+    cost_contingency_reason,
+    evaluate_typed_atomic,
+    freeze_trace_value,
+    _cost_contingency_availability,
+)
 
 
 def _genuine_cscv_pbo(candidate_oos_series, cpcv: dict) -> float | None:
@@ -139,6 +168,7 @@ def p4_fee_curve(claim: Claim, expected_edge: float | None, trade_price: float =
     vol_cost = config.VOL_TRADE_COST["deribit_roundtrip_bps_of_vega"] / 1e4
     killed = expected_edge is not None and expected_edge < vol_cost
     evaluated = expected_edge is not None
+    margin = (float(expected_edge) / vol_cost) if evaluated and vol_cost > 0 else None
     note = ("vol trade dodges the 50c binary fee wall; must clear "
             f"{vol_cost:.4f} round-trip vega cost")
     if not evaluated:
@@ -146,25 +176,88 @@ def p4_fee_curve(claim: Claim, expected_edge: float | None, trade_price: float =
     return {"stage": "P4", "killed": bool(killed),
             "reason": "fee_curve" if killed else None,
             "evaluated": evaluated,
+            "breakeven_cost_frac": expected_edge,
+            "configured_cost_frac": vol_cost,
+            "margin": round(margin, 4) if margin is not None else None,
             "binary_fee_at_50c": round(float(binary_fee), 4),
             "vol_trade_cost_frac": round(vol_cost, 5),
             "note": note}
 
 
 # --- P5 dedup --------------------------------------------------------------- #
+def _dedup_atom_fields(content) -> dict:
+    """Extract the small prior-decision reference from a brain atom, fail-soft."""
+    if isinstance(content, dict):
+        source = content
+        return {
+            "decision_id": source.get("decision_id"),
+            "verdict": source.get("verdict"),
+            "logged_at": source.get("logged_at") or source.get("date"),
+        }
+    text = str(content or "")
+
+    def field(name: str):
+        match = re.search(rf"(?mi)^{re.escape(name)}\s*:\s*['\"]?([^\n'\"]+)", text)
+        return match.group(1).strip() if match else None
+
+    verdict = field("verdict")
+    if not verdict:
+        match = re.search(r"(?i)Verdict:\s*\*\*([^*]+)\*\*", text)
+        verdict = match.group(1).strip() if match else None
+    return {
+        "decision_id": field("decision_id"),
+        "verdict": verdict,
+        "logged_at": field("logged_at") or field("date") or field("decided_at"),
+    }
+
+
+def _dedup_prior(reader: BrainReader, slug_: str, content=None, *, fallback_id="") -> dict:
+    """Resolve a deterministic prior reference from an atom or its claim edge."""
+    prior = _dedup_atom_fields(content)
+    source_slug = slug_
+    if not prior.get("decision_id") or not prior.get("verdict"):
+        try:
+            graph = reader.graph(slug_, depth=1)
+        except (AttributeError, OSError, TypeError, ValueError):
+            graph = ""
+        decision_slugs = sorted(set(re.findall(r"atoms/penrose/decision/[^\s]+", graph or "")))
+        for decision_slug in decision_slugs:
+            try:
+                candidate = _dedup_atom_fields(reader.get(decision_slug))
+            except (AttributeError, OSError, TypeError, ValueError):
+                continue
+            if candidate.get("decision_id") or candidate.get("verdict"):
+                prior = candidate
+                source_slug = decision_slug
+                break
+    if not prior.get("decision_id") and "/decision/" in source_slug:
+        prior["decision_id"] = source_slug.rsplit("/", 1)[-1]
+    if not prior.get("decision_id"):
+        prior["decision_id"] = fallback_id
+    prior["atom"] = source_slug
+    return prior
+
+
 def p5_dedup(claim: Claim, reader: BrainReader) -> dict:
     """Three layers, cheapest first:
-      (a) exact claim_id (free, deterministic — must auto-kill or pipeline re-runs loop)
+      (a) exact claim_id (free, deterministic — terminal duplicate provenance)
       (b) brainstore hybrid search (cheap, ranks by semantic + lexical)
-      (c) embedding cosine similarity on top-k hits (>0.92 auto-kill, 0.75–0.92 review)
+      (c) embedding cosine similarity on top-k hits (>=0.92 duplicate, 0.75–0.92 review)
 
     Falls back to exact-match only if the embeddings endpoint is unavailable.
     """
     # (a) exact claim_id
     existing = reader.get(f"atoms/penrose/claim/{claim.claim_id}")
     if existing is not None:
-        return {"stage": "P5", "killed": True, "reason": "dedup",
+        prior = _dedup_prior(
+            reader,
+            f"atoms/penrose/claim/{claim.claim_id}",
+            existing,
+            fallback_id=f"{claim.claim_id}-d1",
+        )
+        return {"stage": "P5", "duplicate": True, "killed": False, "reason": None,
                 "mode": "exact-claim-id",
+                "prior": prior,
                 "note": "identical claim already evaluated"}
 
     # (b) hybrid search via the brainstore
@@ -189,6 +282,7 @@ def p5_dedup(claim: Claim, reader: BrainReader) -> dict:
     # Parse search hits and embed each; compute best similarity
     best_sim = 0.0
     best_hit = None
+    best_slug = None
     hit_lines = [l.strip() for l in (hits_text or "").splitlines() if l.strip()][:5]
     for hit in hit_lines:
         # crude extraction: take first 200 chars as the comparison text
@@ -199,16 +293,26 @@ def p5_dedup(claim: Claim, reader: BrainReader) -> dict:
             if sim > best_sim:
                 best_sim = sim
                 best_hit = hit_text[:100]
+                best_slug = hit.split(" :: ", 1)[0].strip()
 
-    killed = best_sim >= 0.92
+    duplicate = best_sim >= 0.92
     review = 0.75 <= best_sim < 0.92
+    prior = None
+    if duplicate and best_slug:
+        try:
+            best_content = reader.get(best_slug)
+        except (AttributeError, OSError, TypeError, ValueError):
+            best_content = None
+        prior = _dedup_prior(reader, best_slug, best_content)
     return {
-        "stage": "P5", "killed": killed, "reason": "dedup" if killed else None,
+        "stage": "P5", "duplicate": duplicate, "killed": False, "reason": None,
         "mode": "embedding-cosine",
         "best_similarity": round(best_sim, 4),
+        "similarity": round(best_sim, 4),
         "best_hit": best_hit,
+        "prior": prior,
         "review_threshold_hit": review,
-        "note": (f"auto-kill: cosine ≥ 0.92 (got {best_sim:.3f})" if killed
+        "note": (f"duplicate: cosine ≥ 0.92 (got {best_sim:.3f})" if duplicate
                  else f"review: 0.75 ≤ cosine < 0.92 (got {best_sim:.3f})" if review
                  else f"novel: cosine < 0.75 (got {best_sim:.3f})"),
     }
@@ -289,8 +393,40 @@ def _factor_spanning_candidate_is_strategy(claim) -> bool:
     return any(re.search(c, text) for c in cues)
 
 
+def _p8_trace_state(
+    verdict,
+    kill_reason,
+    reasons,
+    *,
+    ambiguous_three_fold=False,
+    reached_research_supported=False,
+    resolution=None,
+    post_sample_missing=False,
+    rationale_suffixes=(),
+) -> VerdictState:
+    """Copy current legacy locals into a deeply immutable trace snapshot."""
+    return VerdictState(
+        verdict=verdict,
+        kill_reason=kill_reason,
+        reasons=tuple(reasons),
+        ambiguous_three_fold=bool(ambiguous_three_fold),
+        reached_research_supported=bool(reached_research_supported),
+        resolution=freeze_trace_value(resolution),
+        post_sample_missing=bool(post_sample_missing),
+        rationale_suffixes=tuple(rationale_suffixes),
+    )
 
-def p8_verdict(claim: Claim, bt: dict, holdout: dict, synthetic: bool) -> Decision:
+
+
+def _p8_verdict_legacy(
+    claim: Claim,
+    bt: dict,
+    holdout: dict,
+    synthetic: bool,
+    *,
+    module=None,
+    trace: RuleTrace | None = None,
+) -> Decision:
     psr = bt.get("psr", 0.0) or 0.0
     dsr = bt.get("dsr", 0.0) or 0.0
     edge_t = bt.get("edge_t") or 0.0
@@ -303,14 +439,26 @@ def p8_verdict(claim: Claim, bt: dict, holdout: dict, synthetic: bool) -> Decisi
             claim_type = fidelity_memory.classify_claim_type(claim)
         except Exception:  # noqa: BLE001 - verdict caps must fail closed to legacy behavior
             claim_type = "trading_strategy"
+    _derive_state = _p8_trace_state(None, None, ())
+    append_rule_result(
+        trace,
+        rule_id="derive.claim_type",
+        phase="derive",
+        status="applied",
+        before=_derive_state,
+        after=_derive_state,
+        details={"claim_type": claim_type},
+    )
     is_predictive_regression = claim_type == "predictive_regression"
     is_factor_spanning = claim_type == "factor_spanning"
+    is_relative_sharpe = claim_type == "relative_sharpe"
     is_cross_sectional_sort = claim_type == "cross_sectional_sort"
     is_event_study = claim_type == "event_study"
     is_forecast_skill = claim_type == "forecast_skill"
+    is_relationship_signal = claim_type == "relationship_signal"
     is_non_trading_deterministic = (
-        is_predictive_regression or is_factor_spanning or is_cross_sectional_sort
-        or is_event_study or is_forecast_skill
+        is_predictive_regression or is_factor_spanning or is_relative_sharpe or is_cross_sectional_sort
+        or is_event_study or is_forecast_skill or is_relationship_signal
     )
 
     # --- POWER: how small an edge could THIS backtest even resolve? ----------------------------
@@ -334,6 +482,9 @@ def p8_verdict(claim: Claim, bt: dict, holdout: dict, synthetic: bool) -> Decisi
     # is strictly correct and only ever stricter.
     score = dsr
     reasons = []
+    post_sample_missing = False
+    reached_research_supported = False
+    rationale_suffixes = []
     fold_ns = folds.get("fold_n") or []
     observed_ic = bt.get("per_trade_sharpe")
     try:
@@ -355,11 +506,52 @@ def p8_verdict(claim: Claim, bt: dict, holdout: dict, synthetic: bool) -> Decisi
     )
     min_fold_t = folds.get("min_fold_t")
     ambiguous_three_fold = False
+    append_rule_result(
+        trace,
+        rule_id="derive.power_metrics",
+        phase="derive",
+        status="applied",
+        before=_derive_state,
+        after=_derive_state,
+        details={
+            "mde_ic": mde_ic,
+            "mde_sharpe_ann": mde_sharpe_ann,
+            "power_sufficient": power_sufficient,
+            "three_fold_power": three_fold_power,
+            "min_fold_t": min_fold_t,
+        },
+    )
+    _base_before = _p8_trace_state(None, None, reasons)
+    _base_rule = None
+    # Intraday-only OOS calendar-span floor (mirrors p8_rules._InsufficientDataRule, kept in
+    # exact shadow-parity). Only clearly-intraday data (>= 4 bars/day) is affected; daily and
+    # lower frequencies keep just the count floor and are byte-identical.
+    _oos_min_days = getattr(config, "INTRADAY_MIN_OOS_CALENDAR_DAYS", None)
+    try:
+        _oos_bpy = float(bt.get("bars_per_year")) if bt.get("bars_per_year") else 0.0
+    except (TypeError, ValueError):
+        _oos_bpy = 0.0
+    _oos_n = bt.get("n_oos", 0)
+    _intraday_span_short = (
+        bool(_oos_min_days) and _oos_bpy >= 1008.0
+        and isinstance(_oos_n, (int, float)) and not isinstance(_oos_n, bool)
+        and _oos_n > 0 and (float(_oos_n) / _oos_bpy * 365.25) < float(_oos_min_days)
+    )
     if bt.get("n_oos", 0) < band["min_oos_bars"]:
+        _base_rule = "base.insufficient_data"
         verdict, kill = "insufficient_data", "data_unavailable"
         reasons.append(f"only {bt.get('n_oos', 0)} OOS trades (< {band['min_oos_bars']} "
                        "minimum); too thin to trust a verdict")
+    elif _intraday_span_short:
+        _base_rule = "base.insufficient_data"
+        verdict, kill = "insufficient_data", "data_unavailable"
+        _oos_span_days = float(_oos_n) / _oos_bpy * 365.25
+        reasons.append(
+            f"OOS spans only {_oos_span_days:.1f} calendar days "
+            f"(< {int(_oos_min_days)} minimum for intraday data); too little "
+            "calendar coverage to trust a verdict")
     elif not folds.get("consistent", False):
+        _base_rule = "base.three_fold_inconsistent"
         verdict, kill = "kill", "in_sample_only"
         reasons.append(f"3-fold Sharpe not sign-stable: {folds.get('folds')}")
         if min_fold_t is not None and min_fold_t <= pw["structural_fold_t"]:
@@ -369,9 +561,11 @@ def p8_verdict(claim: Claim, bt: dict, holdout: dict, synthetic: bool) -> Decisi
         else:
             ambiguous_three_fold = True
     elif score < band["kill_below_psr"] or edge_t < 1.0:
+        _base_rule = "base.low_score_or_edge_t"
         verdict, kill = "kill", ("no_oos_edge" if score < band["kill_below_psr"] else "low_edge_t")
         reasons.append(f"OOS score {score:.3f} (<{band['kill_below_psr']}), edge_t {edge_t}")
     elif score < band["watch_band"][1]:
+        _base_rule = "base.watch_band"
         verdict, kill = "watch", None
         reasons.append(f"OOS score {score:.3f} in watch band {band['watch_band']}")
     else:
@@ -379,13 +573,34 @@ def p8_verdict(claim: Claim, bt: dict, holdout: dict, synthetic: bool) -> Decisi
         holdout_sharpe = holdout.get("holdout_sharpe", -9) or -9
         holdout_psr = holdout.get("holdout_psr", 0.0) or 0.0
         if holdout_sharpe > 0 and holdout_psr >= config.HOLDOUT_CONFIRM_PSR:
+            _base_rule = "base.holdout_confirmed"
             verdict, kill = "research-supported", None
         else:
+            _base_rule = "base.holdout_unconfirmed"
             verdict, kill = "watch", None
             reasons.append(
                 "OOS strong but holdout did not confirm "
                 f"(sharpe={holdout.get('holdout_sharpe')}, psr={holdout.get('holdout_psr')}, "
                 f"required_psr>={config.HOLDOUT_CONFIRM_PSR})")
+    append_first_match_phase(
+        trace,
+        phase="base",
+        ordered_rule_ids=(
+            "base.insufficient_data",
+            "base.three_fold_inconsistent",
+            "base.low_score_or_edge_t",
+            "base.watch_band",
+            "base.holdout_confirmed",
+            "base.holdout_unconfirmed",
+        ),
+        matched_rule_id=_base_rule,
+        eligible=True,
+        before=_base_before,
+        after=_p8_trace_state(
+            verdict, kill, reasons,
+            ambiguous_three_fold=ambiguous_three_fold,
+        ),
+    )
 
     # --- empirical robustness gates (Monte-Carlo) ------------------------- #
     # These only bite on borderline survivors (watch / research-supported) — the
@@ -400,9 +615,29 @@ def p8_verdict(claim: Claim, bt: dict, holdout: dict, synthetic: bool) -> Decisi
     pbo = _genuine_cscv_pbo(bt.get("cpcv_candidate_oos_series"), cpcv)
     if pbo is not None:
         cpcv["pbo"] = pbo
+    _derive_after_base = _p8_trace_state(
+        verdict, kill, reasons,
+        ambiguous_three_fold=ambiguous_three_fold,
+    )
+    append_rule_result(
+        trace,
+        rule_id="derive.cpcv",
+        phase="derive",
+        status="applied",
+        before=_derive_after_base,
+        after=_derive_after_base,
+        details={"cpcv": cpcv},
+    )
     gates = config.ROBUSTNESS_GATES
-    if verdict in ("watch", "research-supported"):
+    _robustness_eligible = verdict in ("watch", "research-supported")
+    _robustness_before = _p8_trace_state(
+        verdict, kill, reasons,
+        ambiguous_three_fold=ambiguous_three_fold,
+    )
+    _robustness_rule = None
+    if _robustness_eligible:
         if declared_regime and regime.get("adheres") is False:
+            _robustness_rule = "robustness.regime_mismatch"
             verdict, kill = "kill", "regime_mismatch"
             adherence = regime.get("adherence") or {}
             reasons.append(
@@ -411,13 +646,16 @@ def p8_verdict(claim: Claim, bt: dict, holdout: dict, synthetic: bool) -> Decisi
                 f"(trade_share={adherence.get('trade_share')}, "
                 f"top_edge_label={adherence.get('top_edge_label')})")
         elif gates.get("kill_if_regime_fragile", True) and regime.get("fragile"):
+            _robustness_rule = "robustness.regime_fragile"
             verdict, kill = "kill", "regime_fragile"
             reasons.append(f"regime-fragile: {regime.get('fragile_reason')}")
         elif gates["kill_if_edge_ci_includes_zero"] and boot.get("edge_ci_includes_zero"):
+            _robustness_rule = "robustness.edge_ci_zero"
             verdict, kill = "kill", "edge_ci_zero"        # AMBIGUOUS: wide CK -> could be underpowered
             reasons.append(f"bootstrap {int(boot.get('ci', 0) * 100)}% edge CI includes "
                            f"zero {boot.get('edge_ci')} (edge not distinguishable from luck)")
         elif perm.get("p_value") is not None and perm["p_value"] > gates["permutation_kill_p"]:
+            _robustness_rule = "robustness.permutation_alignment"
             verdict, kill = "kill", "no_signal_alignment"  # STRUCTURAL: no real signal->payoff link
             reasons.append(f"permutation p={perm['p_value']} > {gates['permutation_kill_p']} "
                            f"(signal indistinguishable from shuffled outcomes)")
@@ -427,33 +665,90 @@ def p8_verdict(claim: Claim, bt: dict, holdout: dict, synthetic: bool) -> Decisi
             wf = bt.get("walk_forward") or {}
             if (gates.get("kill_if_walk_forward_inconsistent", True)
                     and wf.get("per_window_sharpe") and wf.get("consistent") is False):
+                _robustness_rule = "robustness.walk_forward_drift"
                 verdict, kill = "kill", "walk_forward_drift"
                 reasons.append(f"walk-forward inconsistent across windows {wf.get('per_window_sharpe')} "
                                "(parameter drift)")
             elif (gates.get("kill_if_cpcv_overfit", True)
                   and cpcv.get("ran") and cpcv.get("overfit")):
+                _robustness_rule = "robustness.cpcv_overfit"
                 verdict, kill = "kill", "overfit_cpcv"
                 reasons.append(
                     f"CPCV overfit: prob_oos_loss={cpcv.get('prob_oos_loss')}, "
                     f"median_oos_sharpe={cpcv.get('median_oos_sharpe')}, "
                     f"combos={cpcv.get('combos_used')}")
             elif parameter_fragility.get("ran") and parameter_fragility.get("fragile"):
+                _robustness_rule = "robustness.parameter_fragile"
                 verdict, kill = "kill", "parameter_fragile"
                 reasons.append(
                     "parameter-fragile: "
                     f"positive_frac={parameter_fragility.get('positive_frac')} across "
                     f"{parameter_fragility.get('n_configs')} configs")
+    append_first_match_phase(
+        trace,
+        phase="robustness",
+        ordered_rule_ids=(
+            "robustness.regime_mismatch",
+            "robustness.regime_fragile",
+            "robustness.edge_ci_zero",
+            "robustness.permutation_alignment",
+            "robustness.walk_forward_drift",
+            "robustness.cpcv_overfit",
+            "robustness.parameter_fragile",
+        ),
+        matched_rule_id=_robustness_rule,
+        eligible=_robustness_eligible,
+        before=_robustness_before,
+        after=_p8_trace_state(
+            verdict, kill, reasons,
+            ambiguous_three_fold=ambiguous_three_fold,
+        ),
+    )
+
+    def _current_trace_state():
+        return _p8_trace_state(
+            verdict, kill, reasons,
+            ambiguous_three_fold=ambiguous_three_fold,
+            reached_research_supported=reached_research_supported,
+            resolution=resolution,
+            post_sample_missing=post_sample_missing,
+            rationale_suffixes=rationale_suffixes,
+        )
+
+    def _record_sequential(rule_id, phase, before, *, eligible=True):
+        after = _current_trace_state()
+        append_rule_result(
+            trace,
+            rule_id=rule_id,
+            phase=phase,
+            status=("applied" if after != before else
+                    "not_applicable" if eligible else "phase_ineligible"),
+            before=before,
+            after=after,
+        )
 
     # Trust/tail caps are independent and all must remain VISIBLE. Capture whether the statistical
     # path reached the strongest verdict BEFORE any cap (tail or trust); otherwise the first cap
     # hides the others' messages in reports and review.
+    _trace_before = _current_trace_state()
     reached_research_supported = verdict == "research-supported"
+    _record_sequential("checkpoint.reached_research_supported", "checkpoint", _trace_before)
 
     trg = getattr(config, "TAIL_RISK_GATE", {"enabled": False})
     tail = bt.get("tail") or {}
     tail_asymmetric = bool(
         trg.get("enabled") and tail.get("asymmetric") and not is_non_trading_deterministic
     )
+    append_rule_result(
+        trace,
+        rule_id="derive.tail_asymmetry",
+        phase="derive",
+        status="applied",
+        before=_current_trace_state(),
+        after=_current_trace_state(),
+        details={"tail_asymmetric": tail_asymmetric},
+    )
+    _trace_before = _current_trace_state()
     if tail_asymmetric:
         warning = (
             f"tail-asymmetric widow-maker warning: bounded-up/unbounded-down payoff "
@@ -477,40 +772,95 @@ def p8_verdict(claim: Claim, bt: dict, holdout: dict, synthetic: bool) -> Decisi
                     reasons.append("tail-asymmetric: capped to watch")
             else:
                 verdict, kill = "kill", "tail_asymmetric"
+    _record_sequential("tail.warning_and_gate", "caps", _trace_before)
 
+    _trace_before = _current_trace_state()
     if cap is None and verdict in ("watch", "research-supported") and not is_non_trading_deterministic:
         reasons.append("capacity not estimable")
+    _record_sequential("advisory.capacity_unestimable", "caps", _trace_before)
 
     source_type = getattr(claim, "source_type", "external_source")
     unanchored = source_is_unanchored(source_type)
     fidelity_provenance = "self-authored-unanchored" if unanchored else "external-source"
+    append_rule_result(
+        trace,
+        rule_id="derive.source_provenance",
+        phase="derive",
+        status="applied",
+        before=_current_trace_state(),
+        after=_current_trace_state(),
+        details={
+            "source_type": source_type,
+            "unanchored": unanchored,
+            "fidelity_provenance": fidelity_provenance,
+        },
+    )
     # `verdict != "kill"` guards against a cap un-killing a claim the tail gate (cap_only=False)
     # just killed; the message-visibility is preserved via reached_research_supported.
     measured_costs = (
         getattr(config, "COST_PROVENANCE", "modeled") == "measured"
         or str(bt.get("cost_provenance") or "").strip().lower() == "measured"
     )
+    execution_evidence = derive_execution_evidence(
+        measured_costs=measured_costs,
+        declared=bt.get("execution_evidence"),
+    )
+    append_rule_result(
+        trace,
+        rule_id="derive.cost_provenance",
+        phase="derive",
+        status="applied",
+        before=_current_trace_state(),
+        after=_current_trace_state(),
+        details={
+            "measured_costs": measured_costs,
+            "execution_evidence": execution_evidence,
+        },
+    )
+    _trace_before = _current_trace_state()
     if (reached_research_supported and verdict != "kill" and not is_non_trading_deterministic
-            and not measured_costs):
+            and execution_evidence not in EXECUTION_EVIDENCE_SUPPORTS_RESEARCH):
         verdict = "watch"
-        reasons.append("costs/capacity are MODELED placeholders — capped at watch until measured (E2)")
+        reasons.append(
+            "costs/capacity are MODELED placeholders — capped at watch until measured (E2)"
+            if execution_evidence == "modeled"
+            else "execution evidence is REPLAYED historical data — capped at watch until "
+                 "prospective or measured fills"
+        )
+    _record_sequential("cap.modeled_costs", "caps", _trace_before)
+    _trace_before = _current_trace_state()
     if reached_research_supported and verdict != "kill" and unanchored:
         verdict = "watch"
         reasons.append(f"{source_type} lacks an external anchor — capped at watch until "
                        "independent forward/external confirmation")
+    _record_sequential("cap.unanchored_source", "caps", _trace_before)
     provided_series_provenance = (
         "unverified_construction" if claim_type == "provided_series_statistic" else None
     )
+    append_rule_result(
+        trace,
+        rule_id="derive.provided_series_provenance",
+        phase="derive",
+        status="applied",
+        before=_current_trace_state(),
+        after=_current_trace_state(),
+        details={"provided_series_provenance": provided_series_provenance},
+    )
+    _trace_before = _current_trace_state()
     if claim_type == "provided_series_statistic" and verdict in ("watch", "research-supported"):
         if verdict == "research-supported":
             verdict = "watch"
         reasons.append(
             "provided-series claim: Penrose tests a pre-computed series it did not construct; "
             "capped at watch/provisional pending primitive reconstruction (EXP-2)")
+    _record_sequential("cap.provided_series", "caps", _trace_before)
+    _trace_before = _current_trace_state()
     if is_predictive_regression and verdict in ("watch", "research-supported"):
         reasons.append(
             "predictive relationship confirmed OOS — NOT a tradeable strategy; costs/capacity "
             "not modeled")
+    _record_sequential("advisory.predictive_regression", "caps", _trace_before)
+    _trace_before = _current_trace_state()
     if is_factor_spanning and verdict in ("watch", "research-supported"):
         if _factor_spanning_candidate_is_strategy(claim):
             # FS-3 (fable rule): the candidate is a self-described TRADEABLE strategy, so the
@@ -527,6 +877,22 @@ def p8_verdict(claim: Claim, bt: dict, holdout: dict, synthetic: bool) -> Decisi
             reasons.append(
                 "factor alpha confirmed OOS net of the declared benchmark set — NOT a tradeable "
                 "strategy; costs/capacity not modeled")
+    _record_sequential("cap.factor_spanning", "caps", _trace_before)
+    _trace_before = _current_trace_state()
+    if is_relative_sharpe and verdict in ("watch", "research-supported"):
+        if _factor_spanning_candidate_is_strategy(claim):
+            if verdict == "research-supported":
+                verdict = "watch"
+            reasons.append(
+                "candidate is a self-described tradeable strategy — relative Sharpe was tested "
+                "on the declared return series; net-of-cost superiority is UNTESTED unless costs "
+                "are already encoded in both legs")
+        else:
+            reasons.append(
+                "relative Sharpe confirmed OOS against the declared benchmark return series — "
+                "the volatility-match coefficient is not a tradeable position")
+    _record_sequential("cap.relative_sharpe", "caps", _trace_before)
+    _trace_before = _current_trace_state()
     if is_cross_sectional_sort and verdict in ("watch", "research-supported"):
         if verdict == "research-supported":
             verdict = "watch"
@@ -542,6 +908,8 @@ def p8_verdict(claim: Claim, bt: dict, holdout: dict, synthetic: bool) -> Decisi
             reasons.append(
                 "cross-sectional sort spread confirmed OOS as a paper portfolio — costs, capacity, "
                 "borrow, and implementation frictions are not modeled; capped at watch")
+    _record_sequential("cap.cross_sectional_sort", "caps", _trace_before)
+    _trace_before = _current_trace_state()
     if is_event_study and verdict in ("watch", "research-supported"):
         if verdict == "research-supported":
             verdict = "watch"
@@ -554,15 +922,27 @@ def p8_verdict(claim: Claim, bt: dict, holdout: dict, synthetic: bool) -> Decisi
             reasons.append(
                 "event-study CAR confirmed OOS as a paper event response — NOT a tradeable "
                 "strategy; costs/capacity not modeled; capped at watch")
+    _record_sequential("cap.event_study", "caps", _trace_before)
+    _trace_before = _current_trace_state()
     if is_forecast_skill and verdict in ("watch", "research-supported"):
         if verdict == "research-supported":
             verdict = "watch"
         reasons.append(
             "forecast skill confirmed OOS vs the declared benchmark — a forecasting result, "
             "not a tradeable strategy; costs/capacity not modeled; capped at watch")
-    post_sample_missing = False
+    _record_sequential("cap.forecast_skill", "caps", _trace_before)
+    _trace_before = _current_trace_state()
+    if is_relationship_signal and verdict in ("watch", "research-supported"):
+        if verdict == "research-supported":
+            verdict = "watch"
+        reasons.append(
+            "relationship-signal statistic confirmed OOS — the predictor is generated code "
+            "adjudicated by a trusted forward-outcome harness, not a tradeable strategy; "
+            "costs/capacity not modeled; capped at watch")
+    _record_sequential("cap.relationship_signal", "caps", _trace_before)
     ps = bt.get("post_sample") or {}
     post_cfg = getattr(config, "POST_SAMPLE", {})
+    _trace_before = _current_trace_state()
     if (ps and post_cfg.get("enabled") and source_type == "external_source"
             and verdict in ("watch", "research-supported")):
         min_post_years = float(post_cfg.get("min_post_years", 1.0))
@@ -574,23 +954,76 @@ def p8_verdict(claim: Claim, bt: dict, holdout: dict, synthetic: bool) -> Decisi
             reasons.append(
                 "no post-sample evidence: bundle ends "
                 f"{ps.get('data_end')}, claim sample ends {ps.get('sample_end') or 'undeclared'}")
+    _record_sequential("cap.post_sample", "caps", _trace_before)
     csg = getattr(config, "COST_SENSITIVITY_GATE", {"enabled": False})
     cs = bt.get("cost_sensitivity") or {}
+    cost_contingency = None
+    _trace_before = _current_trace_state()
     if csg.get("enabled") and verdict in ("watch", "research-supported") and not is_non_trading_deterministic:
         margin = cs.get("margin")
-        if margin is not None and margin < csg.get("min_margin", 1.5):
+        net_positive = cs.get("net_positive_at_cost_upper")
+        capacity_pass = cs.get("capacity_pass")
+        if net_positive is False:
+            cost_contingency = cost_contingency_detail(
+                claim,
+                cs,
+                taker_margin=margin,
+                min_margin=csg.get("min_margin", 2.0),
+            )
+            if cost_contingency is not None:
+                verdict = "watch"
+                kill = None
+                reasons.append(cost_contingency_reason(cost_contingency))
+            else:
+                verdict = "kill"
+                kill = "cost_sensitive"
+                reasons.append("cost upper bound leaves non-positive net edge per opportunity")
+        elif margin is not None and margin < csg.get("min_margin", 2.0):
+            cost_contingency = cost_contingency_detail(
+                claim,
+                cs,
+                taker_margin=margin,
+                min_margin=csg.get("min_margin", 2.0),
+            )
+            if cost_contingency is not None:
+                verdict = "watch"
+                kill = None
+                reasons.append(cost_contingency_reason(cost_contingency))
+            else:
+                if verdict == "research-supported":
+                    verdict = "watch"
+                reasons.append(f"cost-sensitivity margin {margin}x below {csg.get('min_margin')}x")
+        elif capacity_pass is False:
             if verdict == "research-supported":
                 verdict = "watch"
-                reasons.append(f"cost-sensitivity margin {margin}x below {csg.get('min_margin')}x")
-            else:
-                verdict, kill = "kill", "cost_sensitive"
-                reasons.append(f"cost-sensitivity margin {margin}x below {csg.get('min_margin')}x")
+            reasons.append("requested size is not below the conservative capacity floor")
+    _record_sequential("gate.cost_sensitivity", "caps", _trace_before)
+    replay_negative, replay_reason = book_replay_decision_effect(bt)
+    _trace_before = _current_trace_state()
+    if replay_negative and verdict in ("watch", "research-supported"):
+        verdict = "kill"
+        kill = "execution_infeasible"
+        reasons.append(replay_reason)
+    if execution_evidence == "replayed":
+        reasons.append(BOOK_REPLAY_LIMITATION)
+    _record_sequential("gate.book_replay", "caps", _trace_before)
+    least_liquid = bt.get("least_liquid_robustness") or {}
+    _trace_before = _current_trace_state()
+    if (verdict in ("watch", "research-supported")
+            and not is_non_trading_deterministic
+            and least_liquid.get("passed") is False):
+        if verdict == "research-supported":
+            verdict = "watch"
+        reasons.append("edge fails after removing the least-liquid bucket")
+    _record_sequential("gate.least_liquid_robustness", "caps", _trace_before)
     # B-006: make the capacity-CI conditionality visible (it's only over positive-edge resamples)
     cci = bt.get("capacity_ci") or {}
+    _trace_before = _current_trace_state()
     if (verdict in ("watch", "research-supported")
             and cci.get("conditional_on_positive_edge")
             and not is_non_trading_deterministic):
         reasons.append(f"capacity CI conditional on positive edge (p={cci.get('p_positive_edge')})")
+    _record_sequential("advisory.capacity_ci", "caps", _trace_before)
 
     # --- POWER-AWARE RECLASSIFICATION ---------------------------------------------------------
     # A NON-structural null — low DSR (`no_oos_edge`), low edge t-stat (`low_edge_t`), or a
@@ -606,6 +1039,7 @@ def p8_verdict(claim: Claim, bt: dict, holdout: dict, synthetic: bool) -> Decisi
         and ambiguous_three_fold
         and (three_fold_power is None or three_fold_power < pw["three_fold_min_power"])
     )
+    _trace_before = _current_trace_state()
     if (verdict == "kill"
             and ((kill in _AMBIGUOUS_NULL and not power_sufficient)
                  or ambiguous_three_fold_underpowered)):
@@ -617,15 +1051,34 @@ def p8_verdict(claim: Claim, bt: dict, holdout: dict, synthetic: bool) -> Decisi
             f"edge you'd need n_oos >~ {resolution.get('needed_oos_bars') if resolution else None} "
             f"at this breadth, or to test at native cross-sectional "
             f"breadth. Verdict = cannot falsify at deployable confidence, not 'dead'.")
+    _record_sequential("power.reclassify_ambiguous_null", "power", _trace_before)
+    _trace_before = _current_trace_state()
     if resolution is None and not power_sufficient:
         resolution = _power_resolution(_n_oos, _bpy, mde_ic, pw)
+    _record_sequential("power.compute_resolution", "power", _trace_before)
     # The "~N more trades would resolve it" RATIONALE applies ONLY to the power-limited labels.
     # Structural kills (in_sample_only, regime_fragile, parameter_fragile,
     # no_signal_alignment, walk_forward_drift, ...)
     # are power-INDEPENDENT and stand — telling a researcher to collect more data there is false. The
     # resolution OBJECT is still attached in metrics (above) as neutral data for any not-powered case.
+    _trace_before = _current_trace_state()
     if resolution and verdict in ("underpowered", "insufficient_data"):
         reasons.append(_resolution_rationale(verdict, resolution, pw))
+    _record_sequential("power.resolution_rationale", "power", _trace_before)
+
+    # Dark by default: only touch the verdict trace when the quarantine is enabled, so a
+    # disabled gate leaves the legacy engine's serialized record byte-identical (parity with
+    # the typed engine's identical guard in p8_rules.py).
+    _execution_typing_gate = getattr(config, "EXECUTION_TYPING_GATE", {"enabled": False})
+    if isinstance(_execution_typing_gate, Mapping) and bool(
+        _execution_typing_gate.get("enabled", False)
+    ):
+        _trace_before = _current_trace_state()
+        verdict, kill, quarantine_reasons = apply_execution_typing_quarantine(
+            verdict, kill, reasons, bt, module,
+        )
+        reasons = list(quarantine_reasons)
+        _record_sequential("gate.execution_typing", "final", _trace_before)
 
     # Implausibility gate: a real tradeable edge does not have a Sharpe of ~18. An implausible/degenerate
     # net series means the TEST is broken (a degenerate near-zero-vol reconstruction, a look-ahead/leak, or a
@@ -638,6 +1091,7 @@ def p8_verdict(claim: Claim, bt: dict, holdout: dict, synthetic: bool) -> Decisi
     _imp_exempt = claim_type in ("provided_series_statistic", "descriptive_statistical",
                                  "structural_proposition")
     imp = bt.get("implausible") or {}
+    _trace_before = _current_trace_state()
     if (imp.get("triggered") and not _imp_exempt
             and verdict in ("kill", "watch", "research-supported",
                             "underpowered", "insufficient_data")):
@@ -648,19 +1102,113 @@ def p8_verdict(claim: Claim, bt: dict, holdout: dict, synthetic: bool) -> Decisi
             f"leak, or a modeling artifact — not a certifiable edge. Inspect the reconstruction module and "
             f"its input data before trusting any verdict from this run.")
         verdict, kill = "needs_review", None
+    _record_sequential("gate.implausible_result", "final", _trace_before)
+
+    _trace_before = _current_trace_state()
+    _battery = bt.get("frozen_portfolio_battery") or {}
+    if (claim_type == "frozen_portfolio" and verdict in ("watch", "research-supported")
+            and not _battery.get("ran")):
+        verdict, kill = "portfolio_underdetermined_as_stated", None
+        reasons.append("frozen portfolio robustness battery did not run: not eligible for a supported verdict")
+    elif (claim_type == "frozen_portfolio" and verdict in ("watch", "research-supported")
+            and (_battery.get("battery_fragile") or _battery.get("jackknife_fragile"))):
+        verdict, kill = "kill", "portfolio_fragile"
+        reasons.append(
+            "frozen portfolio perturbation battery fragile: "
+            f"worst={_battery.get('worst_perturbation')}; "
+            f"battery_fragile={_battery.get('battery_fragile')}; "
+            f"jackknife_fragile={_battery.get('jackknife_fragile')}"
+        )
+    _record_sequential("gate.frozen_portfolio_battery", "final", _trace_before)
+
+    _trace_before = _current_trace_state()
+    _frozen = bt.get("frozen_portfolio") or {}
+    _drift = _frozen.get("weight_drift") or {}
+    _active = _frozen.get("active_summary") or {}
+    _policy = _frozen.get("active_leg_policy") or {}
+    _mode = _policy.get("policy") or _policy.get("mode")
+    _drift_cap = config.FROZEN_PORTFOLIO_DRIFT_CAP
+    if (_drift_cap.get("enabled", True) and claim_type == "frozen_portfolio"
+            and verdict in ("watch", "research-supported") and _mode != "require_all_legs"):
+        _max_l1, _median, _nlegs, _never = (_drift.get("max_l1"), _active.get("active_median"),
+                                             _active.get("n_legs_declared"), _active.get("n_legs_never_active"))
+        try:
+            _breach = (float(_max_l1) > float(_drift_cap["max_weight_drift_l1"])
+                       or float(_median) < float(_drift_cap["min_median_active_frac"]) * float(_nlegs)
+                       or int(_never) > 0)
+        except (TypeError, ValueError):
+            _breach = True
+        if _breach:
+            verdict, kill = "portfolio_underdetermined_as_stated", None
+            reasons.append("frozen portfolio drift cap: "
+                           f"max_l1={_max_l1}, active_median={_median}, n_legs={_nlegs}, "
+                           f"n_legs_never_active={_never}")
+    _record_sequential("cap.frozen_portfolio_drift", "final", _trace_before)
+
+    # A frozen portfolio may only be softened after every ordinary kill gate.
+    # Its claimant-declared denominator never grants authority: only the
+    # engine-owned cohort fields can preserve a would-be survivor as watch.
+    frozen_portfolio_cap = None
+    _trace_before = _current_trace_state()
+    if claim_type == "frozen_portfolio" and verdict in ("watch", "research-supported"):
+        frozen_portfolio_cap = {"would_be_verdict": verdict}
+        has_declared_denominator = bool(
+            getattr(claim, "cohort_authoritative", False)
+            and getattr(claim, "search_cohort_id", None)
+            and isinstance(getattr(claim, "search_denominator", None), int)
+            and not isinstance(getattr(claim, "search_denominator", None), bool)
+            and getattr(claim, "search_denominator", 0) >= 1
+        )
+        if has_declared_denominator:
+            if verdict == "research-supported":
+                verdict = "watch"
+            reasons.append(
+                "frozen portfolio with declared denominator "
+                f"{claim.search_denominator}: capped at watch pending a post-freeze holdout"
+            )
+        else:
+            repro = (bt.get("frozen_portfolio") or {}).get("reproduction") or {}
+            verdict = (
+                "reproduces_as_stated" if repro.get("reproduced") is True
+                else "portfolio_underdetermined_as_stated"
+            )
+            kill = None
+            reasons.append("frozen portfolio has no engine-authoritative search denominator")
+    _record_sequential("cap.frozen_portfolio", "final", _trace_before)
 
     rationale = "; ".join(reasons) or "passed all gates"
+    _trace_before = _current_trace_state()
     if declared_regime and verdict != "kill" and regime.get("adheres") is True:
-        rationale += (f"; valid within declared regime: {declared_regime.get('scheme')}="
-                      f"{declared_regime.get('label')}; not a claim about other regimes")
+        _regime_suffix = (f"; valid within declared regime: {declared_regime.get('scheme')}="
+                          f"{declared_regime.get('label')}; not a claim about other regimes")
+        rationale += _regime_suffix
+        rationale_suffixes.append(_regime_suffix)
+    _record_sequential("rationale.declared_regime", "rationale", _trace_before)
+    _trace_before = _current_trace_state()
     if synthetic:
-        rationale += ". NOTE: macro signal SYNTHETIC this run — provisional verdict."
+        _synthetic_suffix = ". NOTE: macro signal SYNTHETIC this run — provisional verdict."
+        rationale += _synthetic_suffix
+        rationale_suffixes.append(_synthetic_suffix)
+    _record_sequential("rationale.synthetic", "rationale", _trace_before)
 
-    return Decision(
-        decision_id=f"{claim.claim_id}-d1",
-        claim_id=claim.claim_id, verdict=verdict, kill_reason=kill,
-        rationale=rationale,
-        metrics={"psr": psr, "dsr": dsr, "edge_t": edge_t,
+    _final_state = _current_trace_state()
+    append_rule_result(
+        trace,
+        rule_id="finalize.decision",
+        phase="final",
+        status="applied",
+        before=_final_state,
+        after=_final_state,
+    )
+
+    availability = decision_availability(
+        bt,
+        claim,
+        claim_type=claim_type,
+        non_trading=is_non_trading_deterministic,
+    )
+    availability = _cost_contingency_availability(availability, cost_contingency)
+    metrics = {"psr": psr, "dsr": dsr, "edge_t": edge_t,
                  "n_trials": bt.get("n_trials"),
                  "oos_sharpe": bt.get("oos_sharpe"), "capacity_usd": cap,
                  "mde_ic": mde_ic, "mde_sharpe_ann": mde_sharpe_ann,   # power: smallest edge resolvable
@@ -685,8 +1233,15 @@ def p8_verdict(claim: Claim, bt: dict, holdout: dict, synthetic: bool) -> Decisi
                  "cpcv": cpcv,
                  "capacity_ci": bt.get("capacity_ci"),
                  "cost_sensitivity": bt.get("cost_sensitivity"),
+                 "cost_contingency": cost_contingency,
+                 "book_replay": bt.get("book_replay"),
+                 "availability": availability,
+                 "execution_hazards": execution_hazards(availability),
+                 "least_liquid_robustness": bt.get("least_liquid_robustness"),
                  "walk_forward": bt.get("walk_forward"),
                  "event_market": bt.get("event_market"),
+                 "frozen_portfolio": bt.get("frozen_portfolio"),
+                 "frozen_portfolio_battery": bt.get("frozen_portfolio_battery"),
                  "cost_provenance": bt.get("cost_provenance"),
                  "capacity_provenance": bt.get("capacity_provenance"),
                  "declared_regime": declared_regime,
@@ -694,9 +1249,103 @@ def p8_verdict(claim: Claim, bt: dict, holdout: dict, synthetic: bool) -> Decisi
                  "fidelity_provenance": fidelity_provenance,
                  "provided_series_provenance": provided_series_provenance,
                  "claim_type": claim_type,
-                 "holdout": holdout, "synthetic_signal": synthetic},
-        revisit_at="2026-07-01",
+                 "holdout": holdout, "synthetic_signal": synthetic}
+    if frozen_portfolio_cap is not None:
+        metrics["frozen_portfolio_cap"] = frozen_portfolio_cap
+    decision = Decision(
+        decision_id=f"{claim.claim_id}-d1",
+        claim_id=claim.claim_id, verdict=verdict, kill_reason=kill,
+        rationale=rationale,
+        metrics=metrics,
+        revisit_at=None,
+        execution_evidence=execution_evidence,
     )
+    decision.availability_unverified = availability["availability_unverified"]
+    decision.execution_hazards = tuple(execution_hazards(availability))
+    if any(
+        reason.startswith("cost-sensitivity margin ")
+        or reason.startswith("cost_contingent:")
+        or reason.startswith("cost upper bound ")
+        or reason.startswith("requested size ")
+        for reason in reasons
+    ):
+        constraint_ledger.stamp_cost_constraint(
+            decision, decision.metrics.get("cost_sensitivity") or {},
+        )
+    return decision
+
+
+def p8_verdict_typed(
+    claim: Claim,
+    bt: dict,
+    holdout: dict,
+    synthetic: bool,
+    *,
+    module=None,
+    trace: RuleTrace | None = None,
+) -> Decision:
+    """Run the complete typed P8 engine without legacy fallback or voting."""
+    decision, _events, _inputs = evaluate_typed_atomic(
+        claim,
+        bt,
+        holdout,
+        synthetic,
+        module=module,
+        through_final_decision=True,
+        trace_sink=trace,
+    )
+    return decision
+
+
+def p8_verdict(
+    claim: Claim,
+    bt: dict,
+    holdout: dict,
+    synthetic: bool,
+    *,
+    module=None,
+    trace: RuleTrace | None = None,
+) -> Decision:
+    """Strict call-time P8 selector with one-release legacy rollback."""
+    engine = config.P8_ENGINE
+    if engine == "typed":
+        return p8_verdict_typed(
+            claim, bt, holdout, synthetic, module=module, trace=trace,
+        )
+    if engine == "legacy":
+        return _p8_verdict_legacy(
+            claim, bt, holdout, synthetic, module=module, trace=trace,
+        )
+    raise ValueError(
+        "config.P8_ENGINE must be exactly 'typed' or 'legacy'; "
+        f"got {engine!r}"
+    )
+
+
+def _p8_verdict_shadow_assert(
+    claim: Claim,
+    bt: dict,
+    holdout: dict,
+    synthetic: bool,
+    *,
+    module=None,
+    trace: RuleTrace | None = None,
+) -> Decision:
+    """Test-only side-by-side oracle; never selected by the production facade."""
+    legacy_trace = []
+    legacy = _p8_verdict_legacy(
+        claim, bt, holdout, synthetic, module=module, trace=legacy_trace,
+    )
+    typed_trace = []
+    typed = p8_verdict_typed(
+        claim, bt, holdout, synthetic, module=module, trace=typed_trace,
+    )
+    assert_typed_full_matches_legacy(
+        typed, tuple(typed_trace), legacy, legacy_trace,
+    )
+    if trace is not None:
+        trace.extend(typed_trace)
+    return typed
 
 
 def propose_principle(decisions: list[Decision]) -> Principle | None:

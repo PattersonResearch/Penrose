@@ -157,6 +157,7 @@ def test_chat_unchanged_when_empty(monkeypatch):
         return Resp()
 
     monkeypatch.setattr(write_api, "retrieve_corpus_context", lambda convo: "")
+    monkeypatch.setattr(write_api, "live_system_state_context", lambda: "")
     monkeypatch.setattr(llm, "call", fake_call)
     result = write_api.chat_reply([{"role": "user", "content": "funding idea"}])
 

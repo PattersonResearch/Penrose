@@ -26,11 +26,39 @@ completely different statements and hiding the difference is how people get hurt
 |---|---|
 | **kill** | The evidence does not hold up. The edge is luck, overfitting, look-ahead, or it lives in one lucky pocket of history. |
 | **underpowered** | Penrose cannot tell. The data is too thin to resolve a realistic edge from noise. This is *not* a kill. The idea might be real; you just have not given it enough evidence to prove it. |
-| **watch** | The edge survived the statistics but has not cleared every bar (for example, the costs are modeled rather than measured, or the locked holdout has not confirmed it). Promising, not certified. |
+| **watch** | The edge survived the statistics but has not cleared every bar (for example, the costs are modeled rather than measured, the result is `cost_contingent`, or the locked holdout has not confirmed it). Provisional, not certified. |
 | **research-supported** | The strongest verdict Penrose gives. The edge survived every gate, including a one-time locked holdout. Note the word: *supported*, not *proven*, and never *profitable*. Penrose is a referee, not a fund. |
+
+Two reason labels are easy to misread:
+
+- `no_oos_edge` is a `kill`: the out-of-sample score falls below the configured decision band after
+  search deflation, so the evidence does not establish a positive out-of-sample edge.
+- `cost_contingent` is recorded in the shared reason vocabulary but is not a clean kill in the current
+  rule engine. It caps a maker-only cost survivor at `watch`, pending forward fill validation.
+
+Every verdict is reported beside an independent **execution-evidence axis**:
+`modeled < replayed < prospective < measured`. Modeled costs/fills are the default. Historical
+quote-tape or order-book replay is stronger negative evidence but remains a backtest, so both
+`modeled` and `replayed` cap a statistical survivor at `watch`. Only preregistered forward paper fills
+(`prospective`) or real executed fills (`measured`) permit `research-supported`. Missing execution
+evidence never replaces the statistical verdict with `needs_data`; the two fields remain separate.
 
 Penrose makes **no claim that anything is tradeable or profitable.** It only tells you whether the
 evidence for a claim survives honest testing.
+
+### Frozen-portfolio routing qualifiers
+
+Two opt-in routing states are reserved for an exactly declared `frozen_portfolio` reconstruction.
+`reproduces_as_stated` means the executor reproduced the declared metric under the declared data and
+cost semantics; it is an internal-consistency fact, not evidence of an edge.
+`portfolio_underdetermined_as_stated` means the declaration cannot cleanly support a survival judgment.
+Neither is a research verdict, survivor, candidate-pool input, or promotion signal.
+
+A provisional frozen-portfolio survivor also faces a referee-owned adverse battery: fixed start-date
+jitters, one extra execution bar, 1.5× costs, and every one-leg deletion. Any failed fixed probe, or
+an edge that disappears when its best contributing leg is removed, is a `kill` with
+`portfolio_fragile`. A separate drift cap routes materially changing active-leg books to
+`portfolio_underdetermined_as_stated`; neither check can soften a kill.
 
 ---
 
@@ -121,6 +149,27 @@ any meaningful size. **Dies here:** a high-turnover strategy whose gross edge is
 the round-trip cost of capturing it. **Why you want it:** gross returns are a fantasy. The only edge
 that matters is the one left after costs and market impact.
 
+#### Execution realism
+
+Penrose resolves one venue-aware, **all-in** cost per claim from its declared execution contract and the
+frozen, versioned `config.EXECUTION_COST_SCHEDULE`. Taker cost is the only survivable default: a maker
+assertion is not fill evidence, and a daily bar cannot prove a passive fill or its queue position.
+Declaring maker execution therefore still uses taker cost and adds an `availability_unverified` hazard.
+
+The cheaper scheduled maker cost is used only as a counterfactual. If a claim fails the 2× cost-margin
+gate at taker but would clear it at maker, Penrose returns a `cost_contingent` `watch`, never
+`research-supported`. Forward fill-rate evidence is required before the cheaper execution assumption
+can be credited.
+
+The binding proxy uses one economic ratio, not two overlapping gates: the conservative gross
+breakeven lower bound divided by the model-error-inflated all-in cost upper bound must be at least
+`2.0`. Net edge must also remain positive per opportunity at that upper cost, and a declared requested
+size must stay below the capacity floor. Separately, Penrose records `availability_unverified` when
+entry-window tape cannot support at least `2.0×` intended size, the crossable side is empty, tape is
+absent, or the entry has a structural near-close/passive/sparse/binary-market hazard. Availability is
+a censoring flag, never a cost haircut or `needs_data` routing state. Where liquidity observations
+exist, the OOS edge must also survive deterministic removal of the least-liquid decile.
+
 ### 10. Power-aware "underpowered" labeling
 **Catches:** the mistake of calling a thin-data result "dead" when you simply could not have detected a
 real edge with so little data. **Dies here:** nothing dies here; this gate is the opposite, it *rescues*
@@ -132,9 +181,10 @@ not "this is worthless." A skeptic that rejects everything is just a broken mach
 
 ## The newer gates
 
-These five extend the battery. They come from two ideas in the published literature (see refs 8 and 9
-in the README): a sequential view of validation, and a candidate-discovery process with an
-interpretability check.
+These five extend the battery. They draw on Stephan's *Sequential Tradeability Testing for Alpha
+Signals* (2026) for the sequential view of validation and Planton's *AlphaSeeker: A Framework for
+Systematic Alpha-Seed Discovery from Tick Data* (2026) for candidate discovery with an interpretability
+check. Full citations appear in the Penrose systems paper.
 
 ### 11. Persistence-matched null
 **Catches:** the risk of certifying a signal that only looks real because it drifted in one direction
@@ -209,17 +259,60 @@ counterpart to the existing check that a strategy's output bars-per-year matches
 
 ### 20. Parameter-robustness and fragility (default-on)
 
-**Catches:** an edge that exists only at one lucky parameter setting — the classic overfit a single
+**Catches:** an edge that exists only at one lucky parameter setting - the classic overfit a single
 backtest at a hand-picked configuration hides. **Dies here:** two ways. First, a claim's *declared
 parameter grid is charged to the multiple-testing denominator*, so declaring "I searched a 27-config
 grid" deflates the evidence as a 27-wide search rather than a free lunch. Second, a fragility check
 re-runs the strategy across that grid and kills an edge that survives only at isolated points (it caps a
 survivor at `watch`/`kill`, never rescues one). **Why you want it:** a genuine edge is robust to
 reasonable parameter choices; a spurious one needs a magic point. It is the parameter-space analogue of
-the regime kill-lens (#9) — and it is why "how do we know we didn't just pick lucky parameters?" has a
+the regime kill-lens (#9) - and it is why "how do we know we didn't just pick lucky parameters?" has a
 built-in answer.
 
 ---
+
+## Frozen-portfolio claims: refereeing a whole book
+
+Most claims Penrose tests are one strategy on one instrument. A **frozen-portfolio claim** is different:
+it is a whole multi-instrument book — think "combine these trend rules across these 33 futures and you
+get Sharpe 1.14" — declared exactly and re-run by Penrose on its own data. It exists so that famous
+published portfolio claims can be refereed (or, just as usefully, honestly marked *cannot cleanly
+survive as published*). The design is deliberately asymmetric, and it is worth being explicit about why.
+
+**The bright line: Penrose contains no optimizer.** Penrose may *replay* any fully-specified portfolio
+you hand it and attack it, but it will never rank, select, tune, substitute, or construct one — no code
+path takes a set of candidates and returns a smaller, better one. Weights, instruments, rules, and the
+rebalance schedule are all *claimant-declared data*; the engine reads them and uses them once. This is
+enforced, not just asserted: the executor is grep-audited for any select-best / rank / argmax /
+optimize path. Construction and search are the interested party's job (they live outside Penrose); the
+referee only ever creates *more ways for a claim to fail, never more candidates from which it can win*.
+
+**Gate 0 — semantic completeness.** Before anything runs, the declaration must pin *every*
+return-affecting and semantic field: the exact instruments, the per-instrument rule (each mapping to an
+already-reviewed strategy, never a free-form formula), the literal weights, the rebalance clock, the
+cost model, the roll convention, the price-adjustment method, the missing-instrument policy, the
+risk-scaling rule, the calendar, and the data cutoff. Anything unstated, ranged, or "inferred by
+default" routes to `needs_review` — silence never becomes a favorable assumption. The whole declaration
+is hashed, so an edit to any of it is a *different claim*.
+
+**The combination policy is declared, and its consequences are shown.** A book of instruments with
+different start dates can be evaluated three declared ways: `require_all_legs` (only dates where every
+instrument is live — strict and unambiguous), `min_active_hold_weight` (a missing instrument contributes
+a zero return with its weight retained — pure dilution, no surviving leg ever grows), or
+`min_active_renormalize` (the "as actually run" active-book policy, which *does* reallocate onto the
+live instruments). The last one is the one that can quietly test a better-selected sub-book, so Penrose
+measures and displays a **weight-drift** number (how far the effective book drifts from the declared
+one) and a **concentration (HHI)** number (whether the result is carried by a few instruments) on every
+verdict — and a **drift cap** routes a would-be survivor whose effective book has drifted too far to
+`portfolio_underdetermined_as_stated`. Survival can never certify a subset the claimant didn't declare.
+
+**The asymmetric verdict.** A frozen portfolio can be **killed cleanly** by any of the gates above — a
+kill is a kill, and that clean invalidation of a famous claim is exactly the point. But it can only
+**survive** to a supported verdict with a declared search denominator (how many portfolios were tried
+to find this one — engine-managed, never claimant-set) *and* a genuinely post-freeze, out-of-design
+holdout. Absent those, the best it reaches is `reproduces_as_stated` (the declared spec reproduced the
+declared number — internal consistency, not evidence) or `watch`. A provisional survivor additionally
+faces the referee-owned adverse battery described above; none of it can ever soften a kill.
 
 ## The philosophy, in one paragraph
 

@@ -7,15 +7,14 @@ from __future__ import annotations
 
 import hashlib
 import json
-import uuid
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-import fcntl
-
-from . import config, llm
+from . import llm, storage
+from .corpus_epoch_meta import stamp_epoch
+from .runtime import RuntimeContext
 
 
 @dataclass
@@ -154,6 +153,10 @@ def _refute_grounding(draft: dict, record: dict, seed: int) -> tuple[set[str] | 
 
 
 def extract(record: dict, *, use_llm: bool = True) -> Concept | None:
+    from . import evidence_cards
+
+    if evidence_cards.new_schema_nonadjudicable(record):
+        return None
     try:
         seed = stable_seed(record)
         draft = _fallback(record)
@@ -208,12 +211,16 @@ def extract(record: dict, *, use_llm: bool = True) -> Concept | None:
         return None
 
 
-def append(concept: Concept, path: Path | None = None) -> None:
-    path = Path(path or config.CONCEPTS)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    lock_path = Path(str(path) + ".lock")
-    with lock_path.open("a+") as lock_file:
-        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+def append(
+    concept: Concept,
+    path: Path | None = None,
+    *,
+    context: RuntimeContext | None = None,
+) -> dict:
+    explicit_context = context is not None
+    context = context or RuntimeContext.from_config()
+    path = Path(path or context.paths.concepts)
+    with storage.artifact_lock(path):
         existing = []
         if path.exists():
             for line in path.read_text().splitlines():
@@ -222,16 +229,25 @@ def append(concept: Concept, path: Path | None = None) -> None:
                 except (json.JSONDecodeError, TypeError):
                     continue
         by_id = {x.get("concept_id"): x for x in existing}
-        by_id[concept.concept_id] = concept.to_json()
-        tmp = path.with_name(f"{path.name}.{uuid.uuid4().hex}.tmp")
-        tmp.write_text("".join(json.dumps(x, default=str) + "\n" for x in by_id.values()))
-        tmp.replace(path)
-        fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+        persisted = (
+            stamp_epoch(concept.to_json(), context=context)
+            if explicit_context
+            else stamp_epoch(concept.to_json())
+        )
+        by_id[concept.concept_id] = persisted
+        payload = "".join(json.dumps(x, default=str) + "\n" for x in by_id.values())
+        storage.atomic_replace(path, payload)
+        return persisted
 
 
-def extract_and_append(record: dict, *, use_llm: bool = True) -> dict | None:
+def extract_and_append(
+    record: dict,
+    *,
+    use_llm: bool = True,
+    path: Path | None = None,
+    context: RuntimeContext | None = None,
+) -> dict | None:
     concept = extract(record, use_llm=use_llm)
     if concept is None:
         return None
-    append(concept)
-    return concept.to_json()
+    return append(concept, path=path, context=context)

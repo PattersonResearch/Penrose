@@ -155,7 +155,7 @@ def test_empty_flat_files_rebuilds_once_then_rebuilds_when_valid_rows_arrive(tmp
         "decision_id": "d1",
         "claim_id": "c1",
         "verdict": "kill",
-        "kill_reason": "dedup",
+        "kill_reason": "no_oos_edge",
         "rationale": "Funding carry predicts returns.",
         "metrics": {},
     }])
@@ -188,7 +188,7 @@ def test_rebuild_from_flat_files(tmp_path, monkeypatch):
         "decision_id": "d1",
         "claim_id": "c1",
         "verdict": "kill",
-        "kill_reason": "dedup",
+        "kill_reason": "no_oos_edge",
         "rationale": "Funding duplicate.",
         "metrics": {},
     }])
@@ -231,7 +231,7 @@ def test_dedup_finds_committed_decision(tmp_path, monkeypatch):
         "decision_id": "funding-d1",
         "claim_id": "funding-c1",
         "verdict": "kill",
-        "kill_reason": "dedup",
+        "kill_reason": "no_oos_edge",
         "rationale": "Perpetual funding rate carry predicts BTC returns.",
         "metrics": {},
     }])

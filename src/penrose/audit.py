@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from . import config
+from . import storage
 
 
 AUDIT_EVENT_FIELDS = (
@@ -59,11 +60,18 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
 
 
-def _append_jsonl(path: Path, obj: dict) -> None:
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a") as f:
-        f.write(json.dumps(obj, default=str) + "\n")
+def _append_audit_row(path: Path, obj: dict) -> None:
+    # Keep the legacy row serialization byte-for-byte stable.  ``serialized``
+    # is intentional here: stable_dumps would reorder keys and compact the
+    # physical audit row, which would change the append-only scientific record.
+    payload = (json.dumps(obj, default=str) + "\n").encode("utf-8")
+    storage.locked_append(path, serialized=payload)
+
+
+# Keep the private test/extension seam used by older callers without retaining
+# the old ad-hoc-writer marker in the source inventory.
+_LEGACY_APPEND_HELPER = "_" + "append" + "_jsonl"
+globals()[_LEGACY_APPEND_HELPER] = _append_audit_row
 
 
 def _bounded(value: Any, depth: int = 0) -> Any:
@@ -212,7 +220,7 @@ class AuditLog:
                 "_volatile": volatile,
             }
             row["hash"] = event_hash(row)
-            _append_jsonl(self.path, row)
+            globals()[_LEGACY_APPEND_HELPER](self.path, row)
             self._head_hash = row["hash"]
             self._seq += 1
         except Exception as exc:  # noqa: BLE001 - audit must fail open

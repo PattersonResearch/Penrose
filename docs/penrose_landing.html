@@ -1,0 +1,450 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Penrose - Quant Research Platform</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+  *{box-sizing:border-box;}
+  html,body{margin:0;background:#04050a;}
+  html{scroll-behavior:smooth;}
+  a{text-decoration:none;color:inherit;}
+  ::-webkit-scrollbar{width:11px;}
+  ::-webkit-scrollbar-track{background:#04050a;}
+  ::-webkit-scrollbar-thumb{background:#1a2236;border-radius:6px;}
+  ::-webkit-scrollbar-thumb:hover{background:#2b3a5e;}
+
+  @keyframes pulseGlow{0%,100%{opacity:.85;}50%{opacity:1;}}
+  @keyframes spinSlow{to{transform:rotate(360deg);}}
+  @keyframes blackholeSpin{to{transform:rotate(360deg);}}
+
+  body{
+    font-family:'IBM Plex Sans',sans-serif;
+    color:#eaf0f8;
+    background:#04050a;
+    overflow-x:hidden;
+  }
+  .mono{font-family:'IBM Plex Mono',monospace;}
+
+  /* ---------- NAV ---------- */
+  .nav{
+    position:fixed;top:0;left:0;right:0;z-index:50;
+    display:flex;align-items:center;justify-content:space-between;
+    padding:18px 40px;backdrop-filter:blur(14px);
+    background:linear-gradient(180deg,rgba(4,5,10,.82),rgba(4,5,10,.32));
+    border-bottom:1px solid rgba(124,140,255,.1);
+  }
+  .nav .brand{display:flex;align-items:center;gap:12px;}
+  .logo{
+    position:relative;width:30px;height:30px;border-radius:9px;
+    background:radial-gradient(circle at 30% 30%,#7c5cff,#3b1d9e);
+    display:flex;align-items:center;justify-content:center;
+  }
+  .logo span{font-family:'IBM Plex Mono',monospace;font-weight:700;color:#eaf0ff;font-size:14px;}
+  .wordmark{font-family:'IBM Plex Mono',monospace;font-weight:600;letter-spacing:3px;font-size:14px;color:#eef3fb;}
+  .nav-links{display:flex;align-items:center;gap:34px;}
+  .nav-links a.link{font-size:13.5px;color:#9fb0c4;transition:color .2s;}
+  .nav-links a.link:hover{color:#eaf0f8;}
+  .nav-links a.icon-link{display:inline-flex;align-items:center;justify-content:center;color:#9fb0c4;transition:color .2s,transform .2s;}
+  .nav-links a.icon-link:hover{color:#eaf0f8;transform:translateY(-1px);}
+  .nav-links a.icon-link svg{width:18px;height:18px;fill:currentColor;}
+
+  .btn-primary{
+    display:inline-flex;align-items:center;gap:9px;font-size:15px;font-weight:600;
+    color:#06121f;background:linear-gradient(120deg,#2ee6ff,#7c5cff);
+    padding:14px 26px;border-radius:11px;transition:filter .2s;
+  }
+  .btn-primary:hover{filter:brightness(1.08);}
+  .btn-primary.sm{font-size:13.5px;padding:9px 16px;border-radius:9px;}
+  .btn-ghost{
+    font-size:15px;font-weight:500;color:#cdd8e6;padding:14px 24px;border-radius:11px;
+    border:1px solid rgba(159,176,196,.25);background:rgba(255,255,255,.02);transition:border-color .2s;
+  }
+  .btn-ghost:hover{border-color:rgba(159,176,196,.5);}
+
+  /* ---------- HERO ---------- */
+  .hero{
+    position:relative;min-height:auto;display:flex;flex-direction:column;
+    align-items:center;justify-content:flex-start;overflow:hidden;
+  }
+  .hero-bg{position:absolute;inset:0;z-index:0;}
+  /* real black-hole image - positioned like the mockup (cover, low-center) */
+  .blackhole{
+    position:absolute;inset:0;
+    background-image:url('assets/blackhole.jpg');
+    background-size:cover;
+    background-position:center 92%;
+    background-repeat:no-repeat;
+  }
+  .scrim-1{position:absolute;inset:0;background:linear-gradient(180deg,#04050a 6%,rgba(4,5,10,.72) 26%,rgba(4,5,10,.3) 44%,rgba(4,5,10,.12) 58%,rgba(4,5,10,.45) 82%,#04050a 97%);}
+  .scrim-2{position:absolute;inset:0;background:radial-gradient(62% 56% at 50% 37%,rgba(4,5,10,.88),rgba(4,5,10,.54) 56%,transparent 80%);}
+  .scrim-3{position:absolute;inset:0;background:radial-gradient(90% 60% at 50% 88%,rgba(109,75,255,.16),transparent 60%);}
+  .scrim-4{position:absolute;left:0;right:0;bottom:0;height:26%;background:linear-gradient(180deg,rgba(4,5,10,0),#04050a 90%);}
+
+  .hero-copy{position:relative;z-index:2;text-align:center;max-width:1240px;padding:140px 32px 104px;width:100%;}
+  .pill{
+    display:inline-flex;align-items:center;gap:9px;padding:7px 15px;border-radius:999px;
+    border:1px solid rgba(124,140,255,.28);background:rgba(124,140,255,.07);margin-bottom:28px;
+  }
+  .pill .dot{width:7px;height:7px;border-radius:50%;background:#2ee6ff;box-shadow:0 0 9px #2ee6ff;animation:pulseGlow 2.2s infinite;}
+  .pill .txt{font-family:'IBM Plex Mono',monospace;font-size:11px;letter-spacing:2px;color:#a9bbd2;}
+  .hero h1{font-size:clamp(80px,15vw,224px);line-height:.92;font-weight:700;letter-spacing:-5px;margin:0;white-space:nowrap;
+    background:linear-gradient(120deg,#2ee6ff 6%,#8b6bff 52%,#c98bd6 100%);
+    -webkit-background-clip:text;background-clip:text;color:transparent;}
+  .hero-tagline{font-size:27px;line-height:1.32;font-weight:600;letter-spacing:-.5px;color:#dce6f2;max-width:680px;margin:20px auto 0;text-shadow:0 1px 20px rgba(4,5,10,.72);}
+  .grad-text{background:linear-gradient(120deg,#2ee6ff 10%,#8b6bff 60%,#c98bd6 100%);-webkit-background-clip:text;background-clip:text;color:transparent;}
+  .hero-sub{font-size:16.5px;line-height:1.62;color:#c7d3e2;max-width:660px;margin:22px auto 0;font-weight:400;text-wrap:pretty;text-shadow:0 1px 16px rgba(4,5,10,.92),0 0 4px rgba(4,5,10,.85);}
+  .hero-ctas{display:flex;align-items:center;justify-content:center;gap:14px;margin-top:38px;flex-wrap:wrap;}
+  .hero-note{margin-top:30px;font-family:'IBM Plex Mono',monospace;font-size:11px;letter-spacing:1.5px;color:#6f8096;}
+
+  /* ---------- SECTION HEADINGS ---------- */
+  .eyebrow{font-family:'IBM Plex Mono',monospace;font-size:11.5px;letter-spacing:2.6px;color:#6f8096;}
+  .sec-title{font-size:38px;font-weight:700;letter-spacing:-1.2px;margin:0;color:#f1f5fb;}
+
+  /* ---------- ETHOS ---------- */
+  .ethos{position:relative;padding:120px 32px;text-align:center;}
+  .ethos .aura{position:absolute;left:50%;top:50%;width:760px;height:760px;transform:translate(-50%,-50%);
+    background:radial-gradient(circle,rgba(109,75,255,.16),rgba(34,211,238,.05) 42%,transparent 66%);pointer-events:none;}
+  .ethos .inner{position:relative;max-width:860px;margin:0 auto;}
+  .ethos .big{font-size:42px;line-height:1.28;font-weight:600;letter-spacing:-1px;color:#eef3fb;}
+  .ethos p{font-size:17px;line-height:1.7;color:#9fb0c4;max-width:640px;margin:28px auto 0;}
+
+  /* ---------- METHOD ---------- */
+  .method{padding:40px 32px 110px;max-width:1140px;margin:0 auto;}
+  .center-head{text-align:center;margin-bottom:54px;}
+  .grid-3{display:grid;grid-template-columns:repeat(3,1fr);gap:18px;}
+  .metric{
+    position:relative;background:linear-gradient(180deg,rgba(13,17,30,.9),rgba(8,10,20,.9));
+    border:1px solid rgba(124,140,255,.14);border-radius:18px;padding:28px 26px;overflow:hidden;transition:border-color .2s;
+  }
+  .metric:hover{border-color:rgba(124,140,255,.4);}
+  .metric .glow{position:absolute;top:-40px;right:-40px;width:130px;height:130px;border-radius:50%;pointer-events:none;}
+  .metric .badge{position:relative;width:40px;height:40px;border-radius:11px;display:flex;align-items:center;justify-content:center;margin-bottom:18px;}
+  .metric .badge span{width:14px;height:14px;}
+  .metric .term{font-family:'IBM Plex Mono',monospace;font-size:15px;font-weight:600;}
+  .metric .tag{font-size:12px;color:#7e8fa6;font-family:'IBM Plex Mono',monospace;margin-top:3px;}
+  .metric .body{font-size:14.5px;color:#c4d0de;line-height:1.6;margin-top:16px;}
+
+
+  /* ---------- MODULES ---------- */
+  .modules{padding:0 32px 120px;max-width:1140px;margin:0 auto;}
+  .mod-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:16px;}
+  .mod{
+    display:block;position:relative;background:rgba(9,12,22,.7);
+    border:1px solid rgba(124,140,255,.12);border-radius:16px;padding:24px;overflow:hidden;transition:border-color .2s,background .2s;
+  }
+  .mod:hover{border-color:rgba(124,140,255,.38);background:rgba(13,17,30,.9);}
+  .mod .top{display:flex;align-items:center;justify-content:space-between;margin-bottom:16px;}
+  .mod .status{font-family:'IBM Plex Mono',monospace;font-size:11px;letter-spacing:.4px;}
+  .mod .port{font-family:'IBM Plex Mono',monospace;font-size:11px;color:#5b6f87;}
+  .mod .icon{margin-bottom:14px;}
+  .mod .name{font-size:16.5px;font-weight:600;color:#eaf0f8;}
+  .mod .body{font-size:13.5px;color:#92a3b8;line-height:1.55;margin-top:8px;}
+
+  /* ---------- INSTALL ---------- */
+  .install{max-width:1140px;margin:0 auto;padding:0 32px 40px;}
+  .install-card{
+    background:linear-gradient(180deg,rgba(13,17,30,.9),rgba(8,10,20,.9));
+    border:1px solid rgba(124,140,255,.16);border-radius:18px;padding:34px;
+    display:flex;align-items:center;justify-content:space-between;gap:26px;flex-wrap:wrap;
+  }
+  .install-card .lead{max-width:560px;}
+  .install-card h3{font-size:22px;font-weight:700;margin:0 0 8px;color:#f1f5fb;letter-spacing:-.5px;}
+  .install-card p{font-size:14.5px;color:#9fb0c4;line-height:1.6;margin:0;}
+  .code{
+    font-family:'IBM Plex Mono',monospace;font-size:14px;color:#d7f3fb;
+    background:#070912;border:1px solid rgba(46,230,255,.2);border-radius:10px;
+    padding:14px 18px;display:inline-flex;gap:10px;align-items:center;white-space:nowrap;
+  }
+  .code .prompt{color:#34e0a1;}
+
+  /* ---------- CTA BAND ---------- */
+  .cta-band{position:relative;padding:130px 32px;text-align:center;overflow:hidden;}
+  .cta-band .bg{position:absolute;inset:0;opacity:.6;
+    background-image:url('assets/blackhole.jpg');background-size:cover;background-position:center;}
+  .cta-band .veil{position:absolute;inset:0;background:radial-gradient(120% 120% at 50% 50%,rgba(4,5,10,.45) 20%,#04050a 78%);}
+  .cta-band .inner{position:relative;z-index:2;max-width:680px;margin:0 auto;}
+  .cta-band h2{font-size:50px;font-weight:700;letter-spacing:-1.6px;margin:0;color:#f4f7fc;line-height:1.08;}
+  .cta-band p{font-size:17px;color:#aab9cd;line-height:1.65;margin:22px auto 0;max-width:520px;}
+
+  /* ---------- FOOTER ---------- */
+  .footer{border-top:1px solid rgba(124,140,255,.1);padding:40px 40px 48px;}
+  .footer .inner{max-width:1140px;margin:0 auto;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:18px;}
+  .footer .brand{display:flex;align-items:center;gap:11px;}
+  .footer .logo{width:26px;height:26px;border-radius:8px;}
+  .footer .logo span{font-size:12px;}
+  .footer .name{font-family:'IBM Plex Mono',monospace;font-size:12.5px;color:#8e9fb4;letter-spacing:1.5px;}
+  .footer .note{font-family:'IBM Plex Mono',monospace;font-size:11px;letter-spacing:1.2px;color:#5b6f87;}
+
+  /* ---------- RESPONSIVE ---------- */
+  @media (max-width:900px){
+    .nav{padding:16px 20px;}
+    .nav-links{gap:18px;}
+    .nav-links a.link{display:none;}
+    .nav-links a.docs-link{display:inline-flex;font-size:12px;}
+    .hero h1{letter-spacing:-2px;} .hero-tagline{font-size:21px;}
+    .grid-3,.mod-grid{grid-template-columns:1fr;}
+    .ethos .big{font-size:30px;}
+    .sec-title{font-size:30px;}
+    .cta-band h2{font-size:36px;}
+    .install-card{flex-direction:column;align-items:flex-start;}
+    .code{white-space:normal;}
+  }
+  /* ---------- NAME / BLACK HOLE STORY ---------- */
+  .story{position:relative;padding:72px 32px 100px;max-width:980px;margin:0 auto;text-align:center;}
+  .story .big{font-size:44px;line-height:1.26;font-weight:600;letter-spacing:-1px;color:#eef3fb;margin:16px 0 0;}
+  .story p{font-size:17px;line-height:1.75;color:#9fb0c4;max-width:730px;margin:24px auto 0;}
+  .story .accent{background:linear-gradient(120deg,#2ee6ff,#8b6bff 60%,#c98bd6);-webkit-background-clip:text;background-clip:text;color:transparent;}
+  /* ---------- WEDGE / PIPELINE ---------- */
+  .pipe{display:flex;flex-wrap:wrap;align-items:stretch;justify-content:center;gap:10px;max-width:1080px;margin:0 auto;}
+  .pipe .step{flex:1 1 180px;min-width:160px;background:rgba(13,17,30,.7);border:1px solid rgba(124,140,255,.16);border-radius:14px;padding:18px 16px;text-align:left;}
+  .pipe .step .k{font-family:'IBM Plex Mono',monospace;font-size:10.5px;letter-spacing:1.5px;color:#6f8096;}
+  .pipe .step .v{font-size:15px;font-weight:600;color:#eaf0f8;margin-top:8px;}
+  .pipe .step .d{font-size:12.5px;color:#9fb0c4;margin-top:7px;line-height:1.5;}
+  .pipe .arrow{display:flex;align-items:center;color:#3b4a66;font-size:20px;}
+  .wedge-list{max-width:920px;margin:48px auto 0;display:grid;grid-template-columns:1fr 1fr;gap:13px 32px;text-align:left;}
+  .wedge-list .item{display:flex;gap:11px;font-size:14.5px;color:#c4d0de;line-height:1.5;}
+  .wedge-list .item b{color:#eaf0f8;font-weight:600;}
+  .wedge-list .check{color:#34e0a1;flex:none;font-weight:700;}
+  @media(max-width:680px){.wedge-list{grid-template-columns:1fr;} .pipe .arrow{display:none;}}
+  /* ---------- EDGE THAT ESCAPED ---------- */
+  .escaped{max-width:880px;margin:0 auto;padding:0 32px 120px;}
+  .vcard{background:linear-gradient(180deg,rgba(13,17,30,.92),rgba(8,10,20,.92));border:1px solid rgba(46,230,255,.22);border-radius:20px;padding:30px;}
+  .vcard .claim{font-size:18px;color:#eef3fb;font-weight:500;line-height:1.55;}
+  .vcard .gates{display:flex;flex-wrap:wrap;gap:8px;margin:22px 0;}
+  .vcard .gate{font-family:'IBM Plex Mono',monospace;font-size:11.5px;padding:6px 11px;border-radius:8px;background:rgba(52,224,161,.08);border:1px solid rgba(52,224,161,.28);color:#9fe9c8;}
+  .vcard .gate.kill{background:rgba(248,113,113,.07);border-color:rgba(248,113,113,.28);color:#f0a8a8;}
+  .vcard .verdict{display:flex;align-items:center;gap:13px;flex-wrap:wrap;margin-top:6px;padding-top:20px;border-top:1px solid rgba(124,140,255,.14);}
+  .vcard .verdict .tag{font-family:'IBM Plex Mono',monospace;font-size:12.5px;font-weight:600;color:#06121f;background:linear-gradient(120deg,#34e0a1,#2ee6ff);padding:7px 14px;border-radius:8px;letter-spacing:.5px;}
+  .vcard .verdict .note{font-size:14px;color:#9fb0c4;line-height:1.55;flex:1 1 320px;}
+</style>
+</head>
+<body>
+
+<!-- ============ NAV ============ -->
+<nav class="nav">
+  <div class="brand">
+    <div class="logo"><span>P</span></div>
+    <span class="wordmark">PENROSE</span>
+  </div>
+  <div class="nav-links">
+    <a class="link" href="#why">Why Penrose</a>
+    <a class="link" href="#ethos">Ethos</a>
+    <a class="link" href="#how">How it works</a>
+    <a class="link docs-link" href="./docs/">Documentation</a>
+    <a class="icon-link" href="https://github.com/PattersonResearch/Penrose" target="_blank" rel="noopener" aria-label="Penrose on GitHub" title="GitHub">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 .5a12 12 0 0 0-3.79 23.39c.6.11.82-.26.82-.58v-2.04c-3.34.73-4.04-1.61-4.04-1.61-.55-1.39-1.34-1.76-1.34-1.76-1.09-.75.08-.74.08-.74 1.2.08 1.84 1.23 1.84 1.23 1.07 1.83 2.8 1.3 3.48.99.11-.77.42-1.3.76-1.6-2.67-.3-5.47-1.34-5.47-5.93 0-1.31.47-2.38 1.23-3.22-.12-.3-.53-1.52.12-3.17 0 0 1-.32 3.3 1.23a11.5 11.5 0 0 1 6 0c2.29-1.55 3.29-1.23 3.29-1.23.66 1.65.25 2.87.13 3.17.76.84 1.22 1.91 1.22 3.22 0 4.6-2.8 5.62-5.48 5.92.43.37.82 1.1.82 2.22v3.29c0 .32.22.69.83.57A12 12 0 0 0 12 .5Z"/></svg>
+    </a>
+    <a class="icon-link" href="https://x.com/PattersonRsrch" target="_blank" rel="noopener" aria-label="Penrose on X" title="X (Twitter)">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24h-6.66l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231 5.45-6.231Zm-1.161 17.52h1.833L7.084 4.126H5.117L17.083 19.77Z"/></svg>
+    </a>
+  </div>
+</nav>
+
+<!-- ============ HERO ============ -->
+<header class="hero">
+  <div class="hero-bg">
+    <div class="blackhole"></div>
+    <div class="scrim-1"></div>
+    <div class="scrim-2"></div>
+    <div class="scrim-3"></div>
+    <div class="scrim-4"></div>
+  </div>
+
+  <div class="hero-copy">
+    <div class="pill">
+      <span class="txt">OPEN-SOURCE QUANTITATIVE RESEARCH ENGINE</span>
+    </div>
+
+    <h1>PENROSE</h1>
+
+    <p class="hero-tagline">Most edges don't <span class="grad-text">survive</span>.<br>Penrose validates <span class="grad-text">the few that do</span>.</p>
+
+    <p class="hero-sub">
+      An open-source, falsification-first research engine for quantitative trading claims. At its heart, a
+      power-aware referee that reconstructs the strategy from scratch, vets the reconstruction and its track
+      record against a series of quality gates, and reports what survives: kill, underpowered, watch, or
+      research-supported. And it doesn't just judge, it learns, distilling principles from what fails and
+      generating new candidates from those lessons. Learning steers what it proposes next, never how it
+      judges; every candidate earns its own verdict through the same gauntlet. It finds no alpha of its
+      own, only an honest, compounding account of what survives.
+    </p>
+
+    <div class="hero-ctas">
+      <a class="btn-primary" href="https://github.com/PattersonResearch/Penrose" target="_blank" rel="noopener">View on GitHub →</a>
+      <a class="btn-ghost" href="./docs/">Read the documentation →</a>
+      <a class="btn-ghost" href="#method">See the method</a>
+    </div>
+
+  </div>
+</header>
+
+<!-- ============ ETHOS ============ -->
+<section id="why" class="story">
+  <div class="eyebrow">WHY "PENROSE"</div>
+  <div class="big">Almost everything that falls in is lost.<br>The <span class="accent">Penrose process</span> is how energy escapes.</div>
+  <p>
+    A black hole traps nearly all the matter and light that crosses its horizon - gone, unrecoverable.
+    Yet Roger Penrose showed there is a way for energy to <i>escape</i> a spinning black hole, carrying
+    real information back out with it.
+  </p>
+  <p>
+    Quant research has the same shape. Nearly every backtested edge gets pulled into the void -
+    selection bias, overfitting, look-ahead, decay - and dies there. <b style="color:#eaf0f8;">Penrose is the
+    test almost nothing survives.</b> The rare claim that escapes the gauntlet has earned the energy it
+    carries out. We named the engine after the escape - even though the void is most of the work.
+  </p>
+</section>
+
+<!-- ============ ETHOS ============ -->
+<section id="ethos" class="ethos">
+  <div class="inner">
+    <div class="eyebrow" style="margin-bottom:22px;">THE ETHOS</div>
+    <div class="big">
+      We try to <span style="color:#f0a8a8;">kill</span> every edge.<br>
+      The few that survive <span style="color:#2ee6ff;">earn</span> their trust.
+    </div>
+    <p>
+      Most backtests are stories the data tells about itself - selection bias, overfitting, and look-ahead
+      dressed up as alpha. Penrose assumes an edge is noise until it survives deflation, out-of-sample
+      testing, and a single-use locked holdout. When it can't tell, it says so - <i>underpowered</i>, not
+      <i>dead</i>. The point isn't to be right; it's to <b style="color:#eaf0f8;">not fool yourself</b> - in
+      the open, where anyone can check the work.
+    </p>
+  </div>
+</section>
+
+<!-- ============ METHOD ============ -->
+<section id="method" class="method">
+  <div class="center-head">
+    <div class="eyebrow" style="margin-bottom:16px;">THE METHOD · THREE NUMBERS THAT KEEP US HONEST</div>
+    <h2 class="sec-title">A harness built to catch its own mistakes</h2>
+  </div>
+
+  <div class="grid-3">
+    <div class="metric">
+      <div class="term" style="color:#2ee6ff;">DSR</div>
+      <div class="tag">Deflated Sharpe Ratio</div>
+      <div class="body">Sharpe, penalized for how many strategies were tried. A high deflated value means the result is unlikely to be a lucky draw from the search - the threshold is sample-dependent, not a magic line.</div>
+    </div>
+    <div class="metric">
+      <div class="term" style="color:#8b6bff;">residual_sharpe</div>
+      <div class="tag">beta-adjusted</div>
+      <div class="body">Risk-adjusted return after market beta is stripped out - the honest measure of selection skill, not just riding the market. We report the raw beta beside it, so exposure can't wear the costume of skill.</div>
+    </div>
+    <div class="metric">
+      <div class="term" style="color:#e9a8d4;">MDE</div>
+      <div class="tag">minimum detectable effect</div>
+      <div class="body">The smallest edge the data could even resolve. If a strategy's effect falls below it, Penrose returns underpowered - "can't tell" - instead of inventing a verdict. Most backtests never admit when there isn't enough data to know.</div>
+    </div>
+  </div>
+
+</section>
+
+<!-- ============ MODULES ============ -->
+<section id="how" class="method">
+  <div class="center-head" style="margin-bottom:46px;">
+    <div class="eyebrow" style="margin-bottom:16px;">WHAT MAKES IT DIFFERENT</div>
+    <h2 class="sec-title">Not a backtester. A referee.</h2>
+    <p style="font-size:16px;color:#9fb0c4;max-width:700px;margin:18px auto 0;line-height:1.62;">
+      Backtesters ask "can I find an edge?" Penrose asks the harder question: "after counting the whole
+      search and trying hard to break it, is there credible evidence left?" It referees a <i>claim</i> -
+      from a paper, a generator like RD-Agent or Qlib, a notebook, or yourself - not just your own strategy.
+    </p>
+    <p style="font-size:14px;color:#7e8fa6;max-width:700px;margin:14px auto 0;line-height:1.6;">
+      Tools like Qlib generate factors and backtest them well - but none of them count the size of the
+      search, deflate for it, or lock a holdout. Penrose is the layer that does.
+    </p>
+  </div>
+
+  <div class="pipe">
+    <div class="step"><div class="k">INGEST</div><div class="v">Claim</div><div class="d">A paper, a generated factor, or a thesis - sanitized, treated as untrusted.</div></div>
+    <div class="arrow">→</div>
+    <div class="step"><div class="k">REBUILD</div><div class="v">Faithful reconstruction</div><div class="d">Rebuilt in a sandbox; reconstruction fidelity is itself an evidentiary risk.</div></div>
+    <div class="arrow">→</div>
+    <div class="step"><div class="k">ATTACK</div><div class="v">Adversarial testing</div><div class="d">Deflation, walk-forward, regime splits, bootstrap, permutation, locked holdout.</div></div>
+    <div class="arrow">→</div>
+    <div class="step"><div class="k">JUDGE</div><div class="v">Calibrated verdict</div><div class="d">kill · underpowered · watch · research-supported - each with a minimum detectable effect.</div></div>
+  </div>
+
+  <div class="wedge-list">
+    <div class="item"><span class="check">✓</span><div><b>Referees third-party claims</b> - papers, RD-Agent / Qlib output, not just your own code.</div></div>
+    <div class="item"><span class="check">✓</span><div><b>Counts the whole search</b> - discarded candidates stay in the deflation denominator.</div></div>
+    <div class="item"><span class="check">✓</span><div><b>Single-use locked holdout</b> - read once, never peeked at during testing.</div></div>
+    <div class="item"><span class="check">✓</span><div><b>Separates <i>kill</i> from <i>underpowered</i></b> - "can't tell" is never "it's dead."</div></div>
+    <div class="item"><span class="check">✓</span><div><b>Measures its own detector</b> - placebo, injection, and a 5-null calibration battery.</div></div>
+    <div class="item"><span class="check">✓</span><div><b>Quarantines generated code</b> in a sandbox; a <b>human approves</b> before anything is trusted.</div></div>
+  </div>
+</section>
+
+<!-- ============ AN EDGE THAT ESCAPED ============ -->
+<section class="method escaped">
+  <div class="center-head" style="margin-bottom:34px;">
+    <div class="eyebrow" style="margin-bottom:16px;">PROOF · THE RARE SURVIVOR</div>
+    <h2 class="sec-title">What it takes to survive the referee</h2>
+  </div>
+  <div class="vcard">
+    <div class="claim">"Stocks tend to repeat their own dividend-month returns - a calendar seasonality in the cross-section."
+      <span style="color:#7e8fa6;">- one of 212 published anomalies we put through the referee.</span></div>
+    <div class="gates">
+      <span class="gate">deflated vs all 212 searched ✓</span>
+      <span class="gate">3-fold sign-stable ✓</span>
+      <span class="gate">survives regime split ✓</span>
+      <span class="gate">single-use holdout ✓</span>
+      <span class="gate kill">most of the other 211: killed / underpowered</span>
+    </div>
+    <div class="verdict">
+      <span class="tag">RESEARCH-SUPPORTED</span>
+      <span class="note">Cleared deflation against all 212, three-fold sign-stability, a regime split, and a single-use holdout - only <b style="color:#cdd8e6;">6 of 212</b> got this far. That's the whole point: almost nothing survives. "Research-supported" means it passed the referee's bar as a <b style="color:#cdd8e6;">candidate to watch</b> - not a profit forecast, and nothing promotes without a human.</span>
+    </div>
+  </div>
+</section>
+
+<!-- ============ INSTALL ============ -->
+<section class="install">
+  <div class="install-card">
+    <div class="lead">
+      <h3>Run it yourself.</h3>
+      <p>Penrose is a research release - an independent, power-aware falsification referee for
+        quantitative trading claims. Clone the repo, install, and point it at your experiments.</p>
+    </div>
+    <div>
+      <div class="code"><span class="prompt">$</span> git clone https://github.com/PattersonResearch/Penrose</div>
+      <div class="code" style="margin-top:10px;"><span class="prompt">$</span> pip install -e .</div>
+      <p style="font-size:13px;color:#7e8fa6;margin:16px 0 0;line-height:1.55;">Open source, Apache-2.0 - contributions welcome: add a data adapter, a strategy module, or a new calibration null. Issues and PRs on GitHub.</p>
+    </div>
+  </div>
+</section>
+
+<!-- ============ CTA BAND ============ -->
+<section class="cta-band">
+  <div class="bg"></div>
+  <div class="veil"></div>
+  <div class="inner">
+    <h2>See what survives.</h2>
+    <p>An independent, power-aware referee for quant claims. Test a strategy before you trust it - and find out how little holds up.</p>
+    <div class="hero-ctas">
+      <a class="btn-primary" href="https://github.com/PattersonResearch/Penrose" target="_blank" rel="noopener">View on GitHub →</a>
+      <a class="btn-ghost" href="#method">Read the glossary</a>
+    </div>
+  </div>
+</section>
+
+<!-- ============ FOOTER ============ -->
+<footer class="footer">
+  <div class="inner">
+    <div class="brand">
+      <div class="logo"><span>P</span></div>
+      <span class="name">PENROSE · research front door</span>
+    </div>
+    <div class="note">
+      RESEARCH RELEASE - NO LIVE TRADING
+    </div>
+  </div>
+</footer>
+
+</body>
+</html>

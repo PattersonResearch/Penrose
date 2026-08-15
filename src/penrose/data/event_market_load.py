@@ -17,10 +17,18 @@ from typing import Any
 
 import pandas as pd
 
+from .. import semantics
+from ..data_access import (
+    DataAccessAuthority,
+    active_data_access,
+    authorized_datetime_mask,
+    reseal_authorized_datetimes,
+)
+from ..failures import DataUnavailable
 from .event_market import EVENT_MARKET_COLUMNS, EventMarketPanel, coerce_event_market_frame
 
 
-class EventMarketDataUnavailable(RuntimeError):
+class EventMarketDataUnavailable(DataUnavailable):
     """Raised for declared event-market data that cannot be loaded."""
 
 
@@ -34,7 +42,8 @@ _PATH_KEYS = (
 _ASOF_COLUMNS = ("underlying_time", "underlying_asof", "asof_time", "model_time")
 
 
-def load_event_market(spec: dict, data_dir) -> EventMarketPanel:
+def load_event_market(spec: dict, data_dir, *,
+                      access: DataAccessAuthority | None = None) -> EventMarketPanel:
     """Build an ``EventMarketPanel`` from a declared CSV/parquet table.
 
     ``spec`` may declare the table either at top level or under ``event_market``.
@@ -42,7 +51,8 @@ def load_event_market(spec: dict, data_dir) -> EventMarketPanel:
     declarations raise ``EventMarketDataUnavailable`` with a ``data_unavailable:``
     reason so the pipeline can route to ``needs_data`` instead of crashing.
     """
-    path = _declared_path(spec, data_dir)
+    cfg = _event_cfg(spec)
+    path = semantics.resolve_declared_path(cfg, data_dir, _PATH_KEYS)
     if path is None:
         raise EventMarketDataUnavailable("data_unavailable: event_market_table")
     if not path.exists():
@@ -51,10 +61,12 @@ def load_event_market(spec: dict, data_dir) -> EventMarketPanel:
         raw = _read_table(path)
     except EventMarketDataUnavailable:
         raise
-    except Exception as exc:  # noqa: BLE001
+    except (ImportError, KeyError, OSError, TypeError, ValueError) as exc:
         raise EventMarketDataUnavailable(
-            f"data_unavailable: event_market_table {path}: {type(exc).__name__}: {exc}"
-        ) from None
+            "data_unavailable: event_market_table",
+            audit_detail={"path": path, "error": exc},
+            cause=exc,
+        ) from exc
 
     raw = coerce_event_market_frame(raw, preserve_extra=_ASOF_COLUMNS)
     missing = [c for c in EVENT_MARKET_COLUMNS if c not in raw.columns]
@@ -66,10 +78,20 @@ def load_event_market(spec: dict, data_dir) -> EventMarketPanel:
 
     df = raw.loc[:, EVENT_MARKET_COLUMNS].copy()
     df["underlying"] = df["underlying"].map(_parse_underlying)
-    name = str(_event_cfg(spec).get("name") or path.stem or "event_market")
-    provenance = str(_event_cfg(spec).get("provenance") or f"event_market_table:{path}")
+    name = str(cfg.get("name") or path.stem or "event_market")
+    provenance = str(cfg.get("provenance") or f"event_market_table:{path}")
     try:
-        return EventMarketPanel(name=name, data=df, provenance=provenance)
+        panel = EventMarketPanel(name=name, data=df, provenance=provenance)
+        authority = active_data_access(access)
+        decision_times = pd.DatetimeIndex(panel.data["decision_time"])
+        clipped = panel.data.loc[authorized_datetime_mask(decision_times, authority)].copy()
+        panel = EventMarketPanel(name=panel.name, data=clipped, provenance=panel.provenance,
+                                 kind=panel.kind, note=panel.note)
+        reseal_authorized_datetimes(
+            pd.DatetimeIndex(panel.data["decision_time"]), authority,
+            label=f"event-market panel {panel.name!r}",
+        )
+        return panel
     except (TypeError, ValueError) as exc:
         raise EventMarketDataUnavailable(f"data_unavailable: event_market_table invalid: {exc}") from None
 
@@ -79,21 +101,6 @@ def _event_cfg(spec: dict | None) -> dict:
         return {}
     cfg = spec.get("event_market")
     return cfg if isinstance(cfg, dict) else spec
-
-
-def _declared_path(spec: dict | None, data_dir) -> Path | None:
-    cfg = _event_cfg(spec)
-    raw = None
-    for key in _PATH_KEYS:
-        if cfg.get(key):
-            raw = cfg.get(key)
-            break
-    if raw is None:
-        return None
-    path = Path(str(raw)).expanduser()
-    if not path.is_absolute():
-        path = Path(data_dir) / path
-    return path
 
 
 def _read_table(path: Path) -> pd.DataFrame:

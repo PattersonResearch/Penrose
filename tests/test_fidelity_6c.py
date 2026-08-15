@@ -204,7 +204,7 @@ def _run_precheck_case(tmp_path, monkeypatch, precheck_result):
     monkeypatch.setattr(runmod.p7_backtest, "run_backtest", fake_backtest)
     monkeypatch.setattr(runmod.fidelity, "assess", fake_fidelity)
     monkeypatch.setattr(runmod.stages, "p8_verdict",
-                        lambda claim, bt, holdout, synthetic: Decision(
+                        lambda claim, bt, holdout, synthetic, *, module=None, trace=None: Decision(
                             decision_id=f"{claim.claim_id}-d1",
                             claim_id=claim.claim_id,
                             verdict="watch",
@@ -223,20 +223,29 @@ def _run_precheck_case(tmp_path, monkeypatch, precheck_result):
 
 
 def test_r3_unfaithful_precheck_blocks_before_auto_impl_and_backtest(tmp_path, monkeypatch):
+    from penrose import config
     from penrose.pipeline import run as runmod
 
     unfaithful = {"faithful": False, "verified": False, "checked": True, "confidence": 0.92,
                   "divergences": ["spec translates unconditional mean into momentum trading"],
                   "note": "unfaithful spec"}
+    # A persistently-unfaithful spec exhausts every attempt on every configured
+    # spec-generator backend, not just one backend's worth -- see the matching
+    # comment in test_spec_selfcorrect.py::test_spec_self_correction_exhausts_bounded_attempts.
+    total_bound = sum(
+        int(backend.get("max_attempts", runmod.SPEC_SELF_CORRECTION_MAX_ATTEMPTS))
+        for backend in config.MODULE_SPEC_GENERATOR_BACKENDS
+    ) or runmod.SPEC_SELF_CORRECTION_MAX_ATTEMPTS
     out, rows, calls = _run_precheck_case(
         tmp_path,
         monkeypatch,
-        [unfaithful] * runmod.SPEC_SELF_CORRECTION_MAX_ATTEMPTS,
+        [unfaithful] * total_bound,
     )
 
     assert out["decisions"] == [{
         "claim_id": "paper-c1",
         "verdict": "cannot_replicate",
+        "execution_evidence": "modeled",
         "kill_reason": "unfaithful_spec",
     }]
     assert rows[0]["verdict"] == "cannot_replicate"
@@ -244,7 +253,7 @@ def test_r3_unfaithful_precheck_blocks_before_auto_impl_and_backtest(tmp_path, m
     assert calls["impl"] == 0
     assert calls["sandbox"] == 0
     assert calls["p7"] == 0
-    assert calls["fid"] == runmod.SPEC_SELF_CORRECTION_MAX_ATTEMPTS
+    assert calls["fid"] == total_bound
 
 
 def test_r3_faithful_or_error_precheck_falls_through_to_backtest(tmp_path, monkeypatch):

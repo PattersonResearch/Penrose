@@ -502,6 +502,8 @@ def rebuild_from_flat_files(
     concepts_path: str | Path | None = None,
     principles_path: str | Path | None = None,
 ) -> dict:
+    from . import evidence_cards
+
     store = BrainStore(db_path, auto_rebuild=False)
     counts = {"decisions": 0, "concepts": 0, "principles": 0, "edges": 0}
     decisions = Path(decisions_path) if decisions_path is not None else config.DECISIONS_LOG
@@ -509,6 +511,12 @@ def rebuild_from_flat_files(
     principles = Path(principles_path) if principles_path is not None else config.PRINCIPLES_LOG
 
     for row in _iter_jsonl(decisions):
+        # Duplicate rows remain in the append-only provenance ledger and views, but
+        # are not adjudications and must not enter the scientific brain corpus.
+        if evidence_cards.new_schema_nonadjudicable(row):
+            continue
+        if row.get("verdict") == "duplicate":
+            continue
         ident = str(row.get("decision_id") or "").strip()
         if not ident:
             continue

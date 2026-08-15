@@ -9,6 +9,8 @@ from pathlib import Path
 
 import pytest
 
+from penrose.pipeline import decisions
+
 
 def _read_rows(path: Path) -> list[dict]:
     return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
@@ -30,7 +32,7 @@ def test_supersede_never_truncates_or_rewrites_the_file(tmp_path, monkeypatch):
     other_source = {"decision_id": "other-c1-d1", "claim_id": "other-c1", "source_id": "other",
                     "run_id": "old-run", "verdict": "kill"}
     for row in (old_kill, old_needs_data, other_source):
-        runmod._append_jsonl(path, row)
+        decisions._append_scientific_jsonl(path, row)
 
     original_write_text = Path.write_text
     original_replace = Path.replace
@@ -48,7 +50,7 @@ def test_supersede_never_truncates_or_rewrites_the_file(tmp_path, monkeypatch):
     monkeypatch.setattr(Path, "write_text", guarded_write_text)
     monkeypatch.setattr(Path, "replace", guarded_replace)
 
-    marked = runmod._supersede_decision_rows("source", "new-run")
+    marked = decisions._supersede_decision_rows("source", "new-run")
 
     rows = _read_rows(path)
     # the three ORIGINAL lines are still there, byte-for-byte, untouched
@@ -74,17 +76,108 @@ def test_supersede_does_not_remark_an_already_superseded_row(tmp_path, monkeypat
 
     path = tmp_path / "decisions.jsonl"
     monkeypatch.setattr(config, "DECISIONS_LOG", path)
-    runmod._append_jsonl(path, {"decision_id": "source-c1-d1", "claim_id": "source-c1",
+    decisions._append_scientific_jsonl(path, {"decision_id": "source-c1-d1", "claim_id": "source-c1",
                                 "source_id": "source", "run_id": "old-run", "verdict": "kill"})
 
-    first = runmod._supersede_decision_rows("source", "run-2")
+    first = decisions._supersede_decision_rows("source", "run-2")
     assert first == 1
-    second = runmod._supersede_decision_rows("source", "run-3")
+    second = decisions._supersede_decision_rows("source", "run-3")
     assert second == 0  # already superseded; no duplicate marker
 
     rows = _read_rows(path)
     markers = [r for r in rows if r.get("type") == "supersession_marker"]
     assert len(markers) == 1
+
+
+def test_scoped_supersession_leaves_unattempted_claims_live(tmp_path, monkeypatch):
+    from penrose import config
+    from penrose.pipeline import run as runmod
+
+    path = tmp_path / "decisions.jsonl"
+    monkeypatch.setattr(config, "DECISIONS_LOG", path)
+    for claim_id in ("source-c1", "source-c2"):
+        decisions._append_scientific_jsonl(
+            path,
+            {
+                "decision_id": f"{claim_id}-old",
+                "claim_id": claim_id,
+                "source_id": "source",
+                "run_id": "old-run",
+                "verdict": "kill",
+            },
+        )
+
+    marked = decisions._supersede_decision_rows(
+        "source", "partial-run", frozenset({"source-c1"})
+    )
+
+    assert marked == 1
+    markers = [
+        row for row in _read_rows(path) if row.get("type") == "supersession_marker"
+    ]
+    assert [row["claim_id"] for row in markers] == ["source-c1"]
+
+
+def test_empty_supersession_scope_marks_nothing(tmp_path, monkeypatch):
+    from penrose import config
+    from penrose.pipeline import run as runmod
+
+    path = tmp_path / "decisions.jsonl"
+    monkeypatch.setattr(config, "DECISIONS_LOG", path)
+    decisions._append_scientific_jsonl(
+        path,
+        {
+            "decision_id": "source-c1-old",
+            "claim_id": "source-c1",
+            "source_id": "source",
+            "run_id": "old-run",
+            "verdict": "kill",
+        },
+    )
+
+    assert decisions._supersede_decision_rows("source", "empty-run", frozenset()) == 0
+    assert not any(
+        row.get("type") == "supersession_marker" for row in _read_rows(path)
+    )
+
+
+def test_supersede_postcommit_failure_is_raw_and_safe_to_retry(tmp_path, monkeypatch):
+    from penrose import config, storage
+    from penrose.pipeline import run as runmod
+
+    path = tmp_path / "decisions.jsonl"
+    monkeypatch.setattr(config, "DECISIONS_LOG", path)
+    decisions._append_scientific_jsonl(
+        path,
+        {
+            "decision_id": "source-c1-d1",
+            "claim_id": "source-c1",
+            "source_id": "source",
+            "run_id": "old-run",
+            "verdict": "kill",
+        },
+    )
+    original_directory_fsync = storage._directory_fsync
+    failure = OSError("directory fsync failed")
+    monkeypatch.setattr(
+        storage,
+        "_directory_fsync",
+        lambda _parent: (_ for _ in ()).throw(failure),
+    )
+
+    with pytest.raises(OSError) as caught:
+        decisions._supersede_decision_rows("source", "new-run")
+    assert caught.value is failure
+    assert caught.value.__suppress_context__ is True
+    assert sum(
+        row.get("type") == "supersession_marker" for row in _read_rows(path)
+    ) == 1
+
+    monkeypatch.setattr(storage, "_directory_fsync", original_directory_fsync)
+    assert decisions._supersede_decision_rows("source", "new-run") == 0
+    assert sum(
+        row.get("type") == "supersession_marker" for row in _read_rows(path)
+    ) == 1
 
 
 def test_supersede_skips_rows_already_the_latest_state_for_their_identity(tmp_path, monkeypatch):
@@ -100,10 +193,10 @@ def test_supersede_skips_rows_already_the_latest_state_for_their_identity(tmp_pa
               "run_id": "old-run", "verdict": "kill"}
     new_row = {"decision_id": "source-c1-d1", "claim_id": "source-c1", "source_id": "source",
               "run_id": "new-run", "verdict": "watch"}
-    runmod._append_jsonl(path, old_row)
-    runmod._append_jsonl(path, new_row)
+    decisions._append_scientific_jsonl(path, old_row)
+    decisions._append_scientific_jsonl(path, new_row)
 
-    marked = runmod._supersede_decision_rows("source", "new-run")
+    marked = decisions._supersede_decision_rows("source", "new-run")
 
     rows = _read_rows(path)
     assert old_row in rows and new_row in rows      # BOTH physical lines preserved
@@ -119,10 +212,10 @@ def test_legacy_rows_without_source_id_matched_by_claim_prefix(tmp_path, monkeyp
     monkeypatch.setattr(config, "DECISIONS_LOG", path)
     legacy = {"claim_id": "legacy_source-c1", "verdict": "kill"}       # no decision_id, no source_id
     other = {"claim_id": "other_source-c1", "verdict": "kill"}
-    runmod._append_jsonl(path, legacy)
-    runmod._append_jsonl(path, other)
+    decisions._append_scientific_jsonl(path, legacy)
+    decisions._append_scientific_jsonl(path, other)
 
-    marked = runmod._supersede_decision_rows("legacy_source", "new-run")
+    marked = decisions._supersede_decision_rows("legacy_source", "new-run")
 
     rows = _read_rows(path)
     assert legacy in rows and other in rows          # both original lines preserved verbatim
@@ -185,14 +278,14 @@ def test_forced_rerun_that_crashes_mid_way_preserves_prior_rows(tmp_path, monkey
     prior = {"decision_id": "funding_drift_claim-c3-d1", "claim_id": "funding_drift_claim-c3",
             "source_id": "funding_drift_claim", "run_id": "old-run", "verdict": "kill",
             "kill_reason": "in_sample_only"}
-    runmod._append_jsonl(config.DECISIONS_LOG, prior)
+    decisions._append_scientific_jsonl(config.DECISIONS_LOG, prior)
 
     claim = Claim(claim_id="funding_drift_claim-c3", statement="unit claim", mechanism="unit",
                  scope="unit", horizon="1d", source_id="funding_drift_claim",
                  source_span="Funding-rate vs realized-drift momentum claim text.",
                  claimed_metric_quote="", applicable_strategy_class="unit_class")
     monkeypatch.setattr(runmod.dataclient, "fetch_bundle",
-                        lambda: (_ for _ in ()).throw(RuntimeError("bundle exploded")))
+                        lambda **_kw: (_ for _ in ()).throw(RuntimeError("bundle exploded")))
 
     with pytest.raises(RuntimeError, match="bundle exploded"):
         runmod.run_source(paper, use_llm=False, claims_override=[claim], force=True)
@@ -215,7 +308,7 @@ def test_forced_rerun_with_zero_extraction_preserves_prior_rows(tmp_path, monkey
     prior = {"decision_id": "funding_drift_claim-c3-d1", "claim_id": "funding_drift_claim-c3",
             "source_id": "funding_drift_claim", "run_id": "old-run", "verdict": "kill",
             "kill_reason": "in_sample_only"}
-    runmod._append_jsonl(config.DECISIONS_LOG, prior)
+    decisions._append_scientific_jsonl(config.DECISIONS_LOG, prior)
 
     out = runmod.run_source(paper, use_llm=False, claims_override=[], force=True)
 
@@ -244,7 +337,7 @@ def test_forced_rerun_with_different_verdict_preserves_old_row_alongside_new(tmp
     prior = {"decision_id": "synthetic_source-c1-d1", "claim_id": "synthetic_source-c1",
             "source_id": "synthetic_source", "run_id": "old-run", "verdict": "kill",
             "kill_reason": "in_sample_only"}
-    runmod._append_jsonl(config.DECISIONS_LOG, prior)
+    decisions._append_scientific_jsonl(config.DECISIONS_LOG, prior)
 
     import types
     module = types.SimpleNamespace(
@@ -263,7 +356,7 @@ def test_forced_rerun_with_different_verdict_preserves_old_row_alongside_new(tmp
                                         "capacity_usd": 1_000_000, "three_fold": {}, "bootstrap": {},
                                         "permutation": {}, "regime": {}})
     monkeypatch.setattr(runmod.stages, "p8_verdict",
-                        lambda claim, bt, holdout, synthetic: Decision(
+                        lambda claim, bt, holdout, synthetic, *, module=None, trace=None: Decision(
                             decision_id=f"{claim.claim_id}-d1", claim_id=claim.claim_id,
                             verdict="watch", kill_reason=None, rationale="unit watch, revised",
                             metrics={"psr": bt["psr"], "dsr": bt["dsr"]}))

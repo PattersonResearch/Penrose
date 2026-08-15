@@ -40,11 +40,15 @@ from penrose.pipeline import cross_sectional_sort  # noqa: E402
 from penrose.pipeline import event_study         # noqa: E402
 from penrose.pipeline import forecast_skill      # noqa: E402
 from penrose.pipeline import formulaic_signal    # noqa: E402
+from penrose.pipeline import cross_sectional_alpha  # noqa: E402
+from penrose.pipeline import provided_series     # noqa: E402
 from penrose.data.contract import DataBundle, Series  # noqa: E402
 from penrose.data.event_market import EventMarketPanel  # noqa: E402
 from penrose.pipeline.event_market_backtest import run_event_market_backtest  # noqa: E402
 from penrose.brain import Claim                  # noqa: E402
 from penrose import config                       # noqa: E402
+from penrose import evidence_cards               # noqa: E402
+from penrose import corpus                       # noqa: E402
 
 # --- isolation: pin the trial count so a verdict depends only on the strategy ------- #
 _REAL_TRIAL_STATS = P7._trial_stats          # keep the real one for the A-004/C1 tests
@@ -80,6 +84,9 @@ def _verdict(result):
     elif isinstance(result, tuple):
         net, positions, bars_per_year = result[:3]
         spec = None
+        # In-package deterministic-executor eval fixtures: leave module unset so the
+        # execution-typing quarantine stays inert (these are reviewed executors, not
+        # opaque untrusted nets). The quarantine is exercised by its own dedicated tests.
         module = None
     else:
         net = result
@@ -97,11 +104,15 @@ def _verdict(result):
         for key in ("event_market", "cost_provenance", "capacity_provenance"):
             if key in result:
                 bt[key] = result[key]
-    dec = stages.p8_verdict(_claim(), bt, {}, synthetic=False)
+    dec = stages.p8_verdict(
+        _claim(), bt, {}, synthetic=False, module=module,
+    )
     if spec and module is not None and dec.verdict in ("watch", "research-supported"):
         bt["parameter_fragility"] = R.parameter_fragility(
             module, None, _claim(), 0.0, spec, P7.OOS_FRAC)
-        dec = stages.p8_verdict(_claim(), bt, {}, synthetic=False)
+        dec = stages.p8_verdict(
+            _claim(), bt, {}, synthetic=False, module=module,
+        )
     return dec, bt
 
 
@@ -182,7 +193,7 @@ def _event_market_panel(n: int, *, entry_offset: float) -> EventMarketPanel:
 def build_event_market_calibrated(rng):
     """Model equals truth and entry is underpriced. Must reach a survivor verdict."""
     del rng
-    return run_event_market_backtest(
+    out = run_event_market_backtest(
         _event_market_panel(260, entry_offset=-0.18),
         _normal_bracket_prob,
         min_ev=0.05,
@@ -190,12 +201,13 @@ def build_event_market_calibrated(rng):
         kelly_fraction=0.75,
         size_cap=1.0,
     )
+    return out
 
 
 def build_event_market_noedge(rng):
     """Model equals market price everywhere. Zero Kelly size means no survivor."""
     del rng
-    return run_event_market_backtest(
+    out = run_event_market_backtest(
         _event_market_panel(260, entry_offset=0.0),
         _normal_bracket_prob,
         min_ev=0.0,
@@ -203,6 +215,7 @@ def build_event_market_noedge(rng):
         kelly_fraction=1.0,
         size_cap=1.0,
     )
+    return out
 
 
 def _overpriced_model(underlying, strike_low, strike_high, params):
@@ -215,11 +228,12 @@ def build_event_market_losing(rng):
     brackets priced ABOVE their true value; the outcomes lose. Trades ARE taken and the edge is
     negative — so this must reach `kill`, unlike the no-edge case which takes no trades."""
     del rng
-    return run_event_market_backtest(
+    out = run_event_market_backtest(
         _event_market_panel(260, entry_offset=0.10),  # entry ~0.63, above the true ~0.53 value (milder, plausible loss)
         _overpriced_model,
         min_ev=0.05, max_price=0.90, kelly_fraction=0.75, size_cap=1.0,
     )
+    return out
 
 
 def _event_market_table(path: Path, n: int, *, entry_offset: float) -> None:
@@ -377,6 +391,7 @@ def build_weather_tail_fade_provided_series_refusal(rng):
         "positions": pd.Series(1.0, index=net.index),
         "bars_per_year": 252.0,
         "_claim_type": "provided_series_statistic",
+        "_module": provided_series,
         "_spec": {
             "claim_type": "provided_series_statistic",
             "inputs": ["hold_no_pnl_net"],
@@ -834,6 +849,76 @@ def build_formulaic_signal_lookahead_trap(rng):
     return _formulaic_signal_result(trade, signal, signal_formula="returns(trade, 1)")
 
 
+_CSA_COINS = ("btc", "eth", "sol", "bnb", "xrp", "doge")
+
+
+def _cross_sectional_alpha_bundle(returns: pd.DataFrame) -> DataBundle:
+    series = {}
+    for coin in _CSA_COINS:
+        close = 100.0 * (1.0 + returns[coin]).cumprod()
+        open_ = close.shift(1).fillna(close.iloc[0])
+        high = pd.concat([open_, close], axis=1).max(axis=1) * 1.001
+        low = pd.concat([open_, close], axis=1).min(axis=1) * 0.999
+        volume = pd.Series(1000.0, index=returns.index)
+        series[f"{coin}_perp_open_daily_5y"] = Series(f"{coin}_perp_open_daily_5y", open_, "planted-eval", "usd")
+        series[f"{coin}_perp_high_daily_5y"] = Series(f"{coin}_perp_high_daily_5y", high, "planted-eval", "usd")
+        series[f"{coin}_perp_low_daily_5y"] = Series(f"{coin}_perp_low_daily_5y", low, "planted-eval", "usd")
+        series[f"{coin}_perp_close_daily_5y"] = Series(f"{coin}_perp_close_daily_5y", close, "planted-eval", "usd")
+        series[f"{coin}_perp_volume_daily"] = Series(f"{coin}_perp_volume_daily", volume, "planted-eval", "contracts")
+    return DataBundle(series=series)
+
+
+def _cross_sectional_alpha_result(returns: pd.DataFrame, formula: str = "rank(returns)") -> dict:
+    spec = {
+        "module_id": "eval_cross_sectional_alpha",
+        "strategy_class": "cross_sectional_alpha",
+        "claim_type": "cross_sectional_alpha",
+        "formula": formula,
+        "universe": list(_CSA_COINS),
+        "param_grid": {"formula": [formula]},
+    }
+    claim = _claim()
+    claim.applicable_strategy_class = "cross_sectional_alpha"
+    module = cross_sectional_alpha.build_module(spec, claim)
+    out = module.run(_cross_sectional_alpha_bundle(returns), claim, 0.0)
+    if not out.get("ok"):
+        raise RuntimeError(out.get("reason"))
+    out["_module"] = module
+    out["_spec"] = spec
+    out["_claim_type"] = "cross_sectional_alpha"
+    return out
+
+
+def _xs_alpha_returns(rng, *, kind: str) -> pd.DataFrame:
+    n = 9000 if kind == "is_only" else 4500
+    idx = _idx(n)
+    ret = rng.normal(0.0, 0.008, (n, len(_CSA_COINS)))
+    if kind in {"real", "is_only"}:
+        cut = int(n * P7.IS_FRAC) if kind == "is_only" else n
+        for t in range(1, cut):
+            prior = ret[t - 1]
+            prior = prior - prior.mean()
+            ret[t] += 0.00075 * prior / (np.std(prior) or 1.0)
+    elif kind != "null":
+        raise ValueError(kind)
+    return pd.DataFrame(ret, index=idx, columns=_CSA_COINS)
+
+
+def build_cross_sectional_alpha_null(rng):
+    """Formulaic alpha independent of next cross-sectional returns: must kill."""
+    return _cross_sectional_alpha_result(_xs_alpha_returns(rng, kind="null"))
+
+
+def build_cross_sectional_alpha_real(rng):
+    """Persistent planted cross-sectional momentum: must survive."""
+    return _cross_sectional_alpha_result(_xs_alpha_returns(rng, kind="real"))
+
+
+def build_cross_sectional_alpha_is_only(rng):
+    """Alpha works only in-sample and vanishes OOS: must kill."""
+    return _cross_sectional_alpha_result(_xs_alpha_returns(rng, kind="is_only"))
+
+
 # (name, builder, expected verdict(s), expected kill_reason substring or None)
 CASES = [
     # PEN-01: the low-power 3-fold failure may reclassify; this planted case must not survive.
@@ -872,6 +957,9 @@ CASES = [
     ("formulaic-signal IS-only",   build_formulaic_signal_is_only, ("kill",), None),
     ("formulaic-signal lookahead", build_formulaic_signal_lookahead_trap,
      ("kill", "underpowered", "insufficient_data"), None),
+    ("xs-alpha null",              build_cross_sectional_alpha_null, ("kill", "underpowered", "insufficient_data"), None),
+    ("xs-alpha real",              build_cross_sectional_alpha_real, ("watch", "research-supported"), None),
+    ("xs-alpha IS-only",           build_cross_sectional_alpha_is_only, ("kill",), None),
 ]
 
 
@@ -1564,7 +1652,9 @@ def run(bundle, claim, cost_frac):
         for i in range(5)
     ]
     _DR.record_candidates(_manifest, _raw)
-    _saved = __import__("json").loads((_dream_dir / "manifest.json").read_text())
+    _saved = _DR._load_run_manifest(
+        _dream_dir, "dream-test", "generated_hypothesis"
+    )
     out.append(("DREAM-MANIFEST: candidates_generated equals the actual immutable emitted count",
                 _saved["candidates_generated"] == 5
                 and _saved["generation_budget"] == 7))
@@ -1692,11 +1782,13 @@ def run(bundle, claim, cost_frac):
     out.append(("EDGE-WP1: kill cannot emit a supported surviving explanation",
                 _kc is not None and _kc.surviving_explanation == ""))
 
-    _base = [{"concept_id": f"e{i}", "statement": "positive observation",
+    _base = [{"concept_id": f"e{i}", "source_claim_id": f"edge-wp2-crypto-{i}",
+              "statement": "positive observation",
               "created_at": "2026-01-01", "evidence_direction": "positive", "data_provenance":
               {"strategy_family": "carry", "data_domain": "crypto"}} for i in range(3)]
     _cg1 = _build_corpus(_base, min_support=3, current_year=2026)
-    _more = _base + [{"concept_id": f"r{i}", "statement": "positive observation",
+    _more = _base + [{"concept_id": f"r{i}", "source_claim_id": f"edge-wp2-rates-{i}",
+                      "statement": "positive observation",
                       "created_at": "2026-01-01", "evidence_direction": "positive", "data_provenance":
                       {"strategy_family": "yield", "data_domain": "rates"}} for i in range(3)]
     _cg2 = _build_corpus(_more, min_support=3, current_year=2026)
@@ -1711,19 +1803,15 @@ def run(bundle, claim, cost_frac):
                 and _xd.get("survives") is True))
 
     _sg = {"nodes": [{"node_id": "cross-1", "level": "cross_family_mechanism"}]}
+    # W4: executable contract only -- signal/trade_series/position_map (no params/param_grid/
+    # conditioning/entry_exit/horizon; see synthesize.UNSUPPORTED_SEMANTICS_FIELDS).
     _sc, _sn = _normalize_synthesis("edge-s", [{
         "statement": "candidate hypothesis", "candidate_class": "testable_now",
         "strategy_class": "edge", "inspired_by": ["cross-1"],
         "spec": {
             "signal": "zscore(edge_series, 20)",
-            "series": ["edge_series"],
             "trade_series": "edge_series",
             "position_map": "sign",
-            "params": {"window": 20},
-            "param_grid": {"window": [10, 20, 60]},
-            "conditioning": None,
-            "entry_exit": "enter when signal > 1; exit after horizon",
-            "horizon": "1d",
         }}], _sg, {"series": ["edge_series"]})
     out.append(("EDGE-WP4: synthesized hypotheses are unanchored candidates with grounded lineage",
                 len(_sc) == 1 and _sc[0].source_type == "synthesized_hypothesis"
@@ -1743,6 +1831,92 @@ def run(bundle, claim, cost_frac):
     _ng = _build_corpus(_noise, min_support=3, current_year=2026)
     out.append(("EDGE-WP6: noise placebo yields zero cross-family synthesis inputs",
                 not any(n["level"] == "cross_family_mechanism" for n in _ng["nodes"])))
+
+    # ============== CONFIRMATION INTEGRITY (Part A: A1 frozen-spec replay, A3 denominator) ============= #
+    # A1: two admitted candidates whose formulas differ materially. confirmation._claim carries each
+    # candidate's OWN frozen pipeline_spec into data_provenance["formulaic_signal_spec"]; spec_gen's
+    # embedded-spec short-circuit must replay THAT exact formula, never the OTHER candidate's, and never a
+    # prose reconstruction -- even though both candidates' raw claim text shares an identical, generic
+    # "signal:/trade_series:" classifier marker (needed only so a plain-prose fallback would even be
+    # reachable at all) and both appear in the SAME shared source.md-style text.
+    from penrose.confirmation import _claim as _confirm_claim
+    from penrose.pipeline import spec_gen as _spec_gen
+
+    _generic_marker = ("Formulaic rule; signal: price(placeholder); trade_series: trade; "
+                       "position_map: sign")
+    _confeval_row_a = {
+        "claim_id": "confeval-cA",
+        "raw": {"statement": "Momentum in the underlying predicts continuation.",
+                "mechanism": _generic_marker, "strategy_class": "formulaic_signal"},
+        "pipeline_spec": {"claim_type": "formulaic_signal", "signal": "returns(x, 20)",
+                          "trade_series": "trade", "position_map": "sign"},
+    }
+    _confeval_row_b = {
+        "claim_id": "confeval-cB",
+        "raw": {"statement": "Mean reversion in the alternate series predicts a reversal.",
+                "mechanism": _generic_marker, "strategy_class": "formulaic_signal"},
+        "pipeline_spec": {"claim_type": "formulaic_signal", "signal": "-zscore(y, 10)",
+                          "trade_series": "trade", "position_map": "sign"},
+    }
+    _confeval_source_text = "\n".join([
+        "# fixture synthesis run (untrusted, shared multi-candidate prose)", "",
+        "## confeval-cA", "", _confeval_row_a["raw"]["statement"], "",
+        f"- signal: {_confeval_row_a['pipeline_spec']['signal']}",
+        f"- trade_series: {_confeval_row_a['pipeline_spec']['trade_series']}", "",
+        "## confeval-cB", "", _confeval_row_b["raw"]["statement"], "",
+        f"- signal: {_confeval_row_b['pipeline_spec']['signal']}",
+        f"- trade_series: {_confeval_row_b['pipeline_spec']['trade_series']}", "",
+    ])
+    _confeval_source = type("Source", (), {
+        "source_id": "confeval-src", "text": _confeval_source_text})()
+    _confeval_epoch_a = {"epoch_id": "confeval-ea", "start": "2030-01-01", "end": "2030-06-30"}
+    _confeval_epoch_b = {"epoch_id": "confeval-eb", "start": "2030-07-01", "end": "2030-12-31"}
+    _confeval_claim_a = _confirm_claim("confeval-run", _confeval_row_a, _confeval_epoch_a, whole_search=2)
+    _confeval_claim_b = _confirm_claim("confeval-run", _confeval_row_b, _confeval_epoch_b, whole_search=2)
+    _old_modules = _CFG.MODULES
+    _CFG.MODULES = Path(tempfile.gettempdir()) / "_eval_confeval_modules"
+    try:
+        _confeval_spec_a = _spec_gen.generate_spec(_confeval_claim_a, _confeval_source, use_llm=False)
+        _confeval_spec_b = _spec_gen.generate_spec(_confeval_claim_b, _confeval_source, use_llm=False)
+    finally:
+        _CFG.MODULES = _old_modules
+    out.append(("A1-CONFIRM-DISTINCT: each epoch's executed signal equals its OWN candidate's "
+               "frozen signal (fails if the A1 data_provenance carry is reverted)",
+                _confeval_spec_a["signal"] == _confeval_row_a["pipeline_spec"]["signal"]
+                and _confeval_spec_b["signal"] == _confeval_row_b["pipeline_spec"]["signal"]
+                and _confeval_spec_a["signal"] != _confeval_spec_b["signal"]))
+
+    # A3: a confirmation claim's declared search_denominator (here 25, chosen above
+    # DEFLATION_PRIOR.external_min_trials=10 so a lost/reset-to-1 denominator floored back up to 10
+    # is still visibly distinguishable from the correct 25) must survive _register_run_cohorts AND
+    # actually be consumed by the DSR-deflation trial count -- not just preserved as inert metadata.
+    _old_denom_ledger = P7.LEDGER
+    P7.LEDGER = Path(tempfile.gettempdir()) / "_eval_confeval_denom_ledger.tsv"
+    P7.LEDGER.unlink(missing_ok=True)
+    try:
+        _confeval_denom_claim = Claim(
+            claim_id="confeval-denom-c1", statement="s", mechanism="", scope="", horizon="",
+            source_id="confeval-denom-src", source_span="", claimed_metric_quote="",
+            applicable_strategy_class="confeval-denom-family", source_type="confirmation",
+            search_cohort_id="confeval-denom-cohort", search_denominator=25,
+            cohort_authoritative=True,
+        )
+        _confeval_denom_module = type(
+            "M", (), {"__strategy_class__": "confeval-denom-family",
+                     "__module_id__": "confeval-denom-family"})()
+        _confeval_denom_ready = [{"claim": _confeval_denom_claim, "module": _confeval_denom_module}]
+        RUN._register_run_cohorts(_confeval_denom_ready, "confeval-denom-source")
+        _confeval_denom_family = _confeval_denom_ready[0]["family"]
+        _confeval_denom_n, _ = _REAL_TRIAL_STATS(
+            _confeval_denom_family, _confeval_denom_claim.claim_id,
+            generation_source="confirmation", search_cohort_id=_confeval_denom_claim.search_cohort_id)
+    finally:
+        P7.LEDGER = _old_denom_ledger
+    out.append(("A3-CONFIRM-DENOM: confirmation's declared search_denominator=25 survives cohort "
+               "registration and the DSR gate's n_trials consumes 25, not a reset-to-1 per-run "
+               "family size (floored to 10)",
+                _confeval_denom_claim.search_denominator == 25
+                and _confeval_denom_n == 25))
 
     # ===================== Falsification-gate battery (G1/G3) ===================== #
     from scripts.calibration_persistence import (
@@ -1827,6 +2001,183 @@ def run(bundle, claim, cost_frac):
                 _short_cv.get("ran") is False
                 and _skip_cpcv_dec.verdict == _base_cpcv_dec.verdict
                 and _skip_cpcv_dec.kill_reason == _base_cpcv_dec.kill_reason))
+
+    # --- W1 (learning-integrity work order): distillation must see latest-live decisions ---
+    # only, never phantom superseded history (mirrors the measured 225-kill-rows-visible-vs-
+    # 50-actually-live corpus defect at HEAD 565cb30). Fixture: 3 identities stay live kills;
+    # 3 more identities were ALSO killed the same way but are now superseded (a later row
+    # reuses their decision_id with verdict=superseded, per pipeline/run.py's supersede
+    # docs) -- so naive full-physical-row iteration still sees 6 structural "kill" rows for
+    # the group (the dead identities' now-stale kill row is still sitting in the file), while
+    # the canonical latest-live reader correctly excludes the 3 dead identities entirely,
+    # leaving 3. (3-vs-6, not the measured corpus's exact 2-vs-6: propose_principles enforces
+    # a hard `max(3, ...)` statistical-significance floor -- an intentional gate this work
+    # order must not weaken -- so the smallest floor-respecting fixture that still isolates
+    # the identical defect mechanism is 3 live / 3 phantom-dead, not 2 live / 4 phantom-dead.)
+    from penrose.learning import distill_principles as _w1_distill_principles
+    from penrose.learning import load_decision_records as _w1_load_decision_records
+
+    _w1_dir = Path(tempfile.mkdtemp(prefix="penrose_eval_w1_"))
+    _w1_decisions = _w1_dir / "decisions.jsonl"
+    _w1_analysis = _w1_dir / "analysis_index.jsonl"  # deliberately absent -> supplements fail open
+    _w1_rows = []
+    for _i in range(3):
+        _w1_rows.append({
+            "decision_id": f"w1-live-{_i}", "claim_id": f"w1-live-{_i}-claim",
+            "verdict": "kill", "kill_reason": "in_sample_only",
+            "domain": "eval-w1-domain", "logged_at": "2026-01-01T00:00:00Z",
+        })
+    for _i in range(3):
+        _dead_id = f"w1-dead-{_i}"
+        _w1_rows.append({
+            "decision_id": _dead_id, "claim_id": f"{_dead_id}-claim",
+            "verdict": "kill", "kill_reason": "in_sample_only",
+            "domain": "eval-w1-domain", "logged_at": "2025-01-01T00:00:00Z",
+        })
+        _w1_rows.append({  # supersession marker -- reuses _dead_id, kills the identity
+            "decision_id": _dead_id, "verdict": "superseded", "type": "supersession_marker",
+            "logged_at": "2026-01-01T00:00:00Z",
+        })
+    _w1_decisions.write_text("".join(json.dumps(r, sort_keys=True) + "\n" for r in _w1_rows))
+
+    _w1_live_recs = _w1_load_decision_records(decisions_path=_w1_decisions, analysis_path=_w1_analysis)
+    _w1_naive_recs = _w1_load_decision_records(decisions_path=_w1_decisions, analysis_path=_w1_analysis,
+                                               include_superseded=True)
+    _w1_live_principles = _w1_distill_principles(records=_w1_live_recs)
+    _w1_naive_principles = _w1_distill_principles(records=_w1_naive_recs)
+
+    def _w1_find(principles):
+        return next((p for p in principles if p.get("kill_reason") == "in_sample_only"
+                    and p.get("domain") == "eval-w1-domain"), None)
+
+    _w1_live_p, _w1_naive_p = _w1_find(_w1_live_principles), _w1_find(_w1_naive_principles)
+    out.append(("W1: distillation cites LIVE kills only (3), not phantom superseded history "
+               "(6) -- mirror of the measured 225-vs-50 corpus defect",
+               _w1_live_p is not None and _w1_naive_p is not None
+               and _w1_live_p.get("supporting_kill_count") == 3
+               and _w1_naive_p.get("supporting_kill_count") == 6))
+
+    # --- W2 (learning-integrity work order): confirmation confirms discovery survivors only. ---
+    # Planted mirror of the actual bypass: a `generated_only` manifest (candidates were never
+    # run through discovery at all) reaching confirm_run() used to consume one reserve epoch per
+    # structurally-admitted candidate -- including discovery kills and data failures, since
+    # `admitted` (generation-time structural admission) was used as the confirmable set instead
+    # of a discovery-survivor shortlist.
+    from penrose.confirmation import confirm_run as _w2_confirm_run
+
+    _w2_dir = Path(tempfile.mkdtemp(prefix="penrose_eval_w2_"))
+    _w2_root = _w2_dir / "w2-bypass-run"
+    _w2_root.mkdir(parents=True)
+    (_w2_root / "manifest.json").write_text(json.dumps({
+        "status": "generated_only", "generation_budget": 1, "candidates_generated": 1,
+        "dream_run_id": "w2-bypass-run", "synthesis_run_id": "w2-bypass-run",
+        "source_type": "synthesized_hypothesis", "artifact_dir": str(_w2_root)}))
+    (_w2_root / "candidates.normalized.jsonl").write_text(json.dumps({
+        "claim_id": "w2-bypass-run-c001", "raw_hypothesis_id": "raw-1", "admitted": True,
+        "raw": {"statement": "candidate", "strategy_class": "x"},
+        "pipeline_spec": {"claim_type": "formulaic_signal", "signal": "price(sig)",
+                         "trade_series": "trade", "position_map": "sign"},
+        "data_provenance": {"periods": [{"start": "2020-01-01", "end": "2021-01-01"}]},
+    }) + "\n")
+    (_w2_root / "source.md").write_text("# frozen synthesis (untrusted shared prose)")
+
+    _old_archives, _old_reserve = _CFG.SYNTHESIS_ARCHIVES, _CFG.CONFIRMATION_RESERVE
+    _CFG.SYNTHESIS_ARCHIVES = _w2_dir
+    _CFG.CONFIRMATION_RESERVE = {"reserve_id": "reserve",
+                                 "epochs": [{"epoch_id": "e0", "start": "2024-01-01",
+                                            "end": "2024-12-31"}]}
+    try:
+        _w2_result = _w2_confirm_run("w2-bypass-run")
+    finally:
+        _CFG.SYNTHESIS_ARCHIVES, _CFG.CONFIRMATION_RESERVE = _old_archives, _old_reserve
+
+    out.append(("W2: confirmation refuses a generated_only run reaching it -- the exact bypass "
+               "this order fixes (discovery must complete, and the candidate must be a "
+               "discovery survivor, before it can consume a reserve epoch)",
+               _w2_result.get("status") == "refused"
+               and _w2_result.get("reason") == "confirmation requires a completed discovery run"))
+
+    # --- WQ (evidence-cards work order): dependence-aware support ------------------------------
+    # Fixture modeled on the real corpus shape (the actual WorldQuant/Kakushadze 101-alpha batch:
+    # 83 claims, 45 kills, ONE run_id, ZERO backtest_ledger rows -- see evidence_cards._cohort_id's
+    # docstring): 45 kill decisions sharing ONE cohort/source/window (via a shared `run_id`, the
+    # ledger-absent fallback), plus 2 kills from 2 distinct cohorts/sources. Under naive
+    # distinct-claim counting these 45 can masquerade as 45 independent studies; the dependence
+    # vector must report them as ONE independent unit.
+    _wq_dir = Path(tempfile.mkdtemp(prefix="penrose_eval_wq_"))
+    _wq_decisions = _wq_dir / "decisions.jsonl"
+    _wq_rows = []
+    for _i in range(45):
+        _wq_rows.append({
+            "decision_id": f"wq-eval-{_i}", "claim_id": f"wq-eval-{_i}", "verdict": "kill",
+            "kill_reason": "in_sample_only", "source_id": "wq-source-shared",
+            "run_id": "wq-eval-cohort", "strategy_class": "cross_sectional_alpha",
+        })
+    for _i in range(2):
+        _wq_rows.append({
+            "decision_id": f"wq-eval-indep-{_i}", "claim_id": f"wq-eval-indep-{_i}",
+            "verdict": "kill", "kill_reason": "in_sample_only",
+            "source_id": f"wq-indep-source-{_i}", "run_id": f"wq-indep-cohort-{_i}",
+            "strategy_class": "cross_sectional_alpha",
+        })
+    _wq_decisions.write_text("".join(json.dumps(r, sort_keys=True) + "\n" for r in _wq_rows))
+    _wq_missing = _wq_dir / "does_not_exist"
+
+    _wq_cards = evidence_cards.build_cards(
+        decisions_path=_wq_decisions, analysis_path=_wq_missing / "analysis_index.jsonl",
+        ledger_path=_wq_missing / "backtest_ledger.tsv", specs_dir=_wq_missing / "_specs",
+        concepts_path=_wq_missing / "concepts.jsonl")
+    _wq_cohort_cards = [c for c in _wq_cards if c["claim_id"].startswith("wq-eval-")
+                       and "indep" not in c["claim_id"]]
+    _wq_indep_cards = [c for c in _wq_cards if "indep" in c["claim_id"]]
+    _wq_dep_cohort = evidence_cards.dependence_vector(_wq_cohort_cards)
+    _wq_dep_indep = evidence_cards.dependence_vector(_wq_indep_cards)
+
+    out.append(("WQ-1: 45 claims sharing one cohort/source aggregate to n_claims=45, "
+               "n_cohorts_known=1, n_sources=1, independence_basis=1 (one study, not 45)",
+               _wq_dep_cohort == {
+                   "n_trials": 45, "n_claims": 45, "n_cohorts_known": 1,
+                   "unknown_cohort_claims": 0, "n_sources": 1,
+                   "n_independent_datasets": None, "n_nonoverlapping_periods": None,
+                   "independence_basis": 1,
+               }))
+    out.append(("WQ-2: 2 claims from 2 distinct cohorts/sources aggregate to n_claims=2, "
+               "n_cohorts_known=2, n_sources=2, independence_basis=2 (genuinely independent)",
+               _wq_dep_indep == {
+                   "n_trials": 2, "n_claims": 2, "n_cohorts_known": 2,
+                   "unknown_cohort_claims": 0, "n_sources": 2,
+                   "n_independent_datasets": None, "n_nonoverlapping_periods": None,
+                   "independence_basis": 2,
+               }))
+
+    # corpus.py: the 45-member cohort's family-level CONFIDENCE must be computed over the
+    # collapsed independence unit (1), not averaged across 45 per-claim representative rows.
+    # 44 of the 45 concepts are stale (2016, far outside CORPUS_HALF_LIFE_YEARS); exactly 1 is
+    # fresh (2026, the current year -- decay 1.0). The old (pre-fix) behavior averages all 45
+    # per-claim representatives (~0.196: swamped by the 44 stale rows); the fixed behavior
+    # collapses the whole shared cohort to its ONE newest representative (decay 1.0 exactly) --
+    # a revert of corpus.py's `_confidence` call back to `_representative_rows` (S6F-1's basis)
+    # makes this assertion fail, which is the required revert-check for this planted eval.
+    _wq_cohort_index = evidence_cards.claim_cohort_index(_wq_cohort_cards)
+    _wq_concepts = [
+        {"concept_id": f"wq-eval-concept-{_i}", "source_claim_id": f"wq-eval-{_i}",
+         "statement": "wq eval shared statement", "reusable_principle": "wq eval shared statement",
+         "evidence_direction": "negative",
+         "created_at": "2026-01-01" if _i == 0 else "2016-01-01",
+         "data_provenance": {"strategy_family": "wq-eval-family", "data_domain": "wq-eval-domain"}}
+        for _i in range(45)
+    ]
+    _wq_graph = corpus.build(_wq_concepts, min_support=3, current_year=2026,
+                             cohort_index=_wq_cohort_index)
+    _wq_family = next(
+        (n for n in _wq_graph["nodes"] if n.get("level") == "family_principle"
+         and n.get("family") == "wq-eval-family"), None)
+    out.append(("WQ-3: corpus family confidence for the 45-claim single-cohort family uses "
+               "basis 1 (a 45-member cohort is ONE study), not the distinct-claim count",
+               _wq_family is not None
+               and _wq_family.get("support_count") == 45
+               and _wq_family.get("independence_basis") == 1
+               and _wq_family.get("confidence", 0) > 0.9))
     return out
 
 
@@ -1860,4 +2211,10 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    from penrose.script_guard import run_guarded
+
+    run_guarded(
+        main,
+        label="eval",
+        hint="Re-run with PENROSE_DEBUG=1 for details.",
+    )

@@ -4,7 +4,7 @@ BYO model: set `ALPHAVANTAGE_API_KEY` (free from https://www.alphavantage.co/sup
 With no key, every Alpha Vantage series is UNAVAILABLE — fail-open, never a crash.
 
 STATUS: wired against the live TIME_SERIES_DAILY endpoint and verified by a key-gated
-integration test (tests/test_vendors.py) that fetches a known symbol (SPY) and folds the
+integration test that fetches a known symbol (SPY) and folds the
 default `us_equity_spy` series into the bundle. With no key the test skips cleanly. (Note:
 the free tier is rate-limited to ~25 requests/day; the adapter fails open on a rate-limit
 note, so the series is simply absent rather than an error.)

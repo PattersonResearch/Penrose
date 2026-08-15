@@ -1,31 +1,31 @@
-# Packaging manifest. Enables `pip install -e .` (editable, from a clone) and, once published,
-# `pip install penrose`. Declares dependencies so pip pulls them automatically, defines optional
-# extras, and is where the future `penrose` CLI command will be wired.
-#
-# OPEN DECISIONS (flagged, not assumed): PyPI distribution name (`penrose` may be taken), the
-# license string below, and author metadata.
+# Packaging manifest for editable installs and source/wheel builds. Declares dependencies,
+# optional extras, package discovery, and the installed CLI entry points. Availability from a
+# package index depends on the chosen release channel; a GitHub release alone does not publish PyPI.
 
 [build-system]
-requires = ["setuptools>=61"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "penrose"
-version = "0.8.0"
+version = "1.0.0"
 description = "Falsification-first research pipeline: ingest trading-strategy papers, test their claims under a robustness stack (deflated Sharpe, 3-fold, locked holdout, fee curve), and emit trustworthy verdicts."
 readme = "README.md"
 requires-python = ">=3.9"
-license = { text = "Apache-2.0" }
+license = "Apache-2.0"
 authors = [{ name = "Charles Patterson", email = "charles.s.patterson@gmail.com" }]
 
 # REQUIRED core — the minimal set penrose needs to import and run on synthetic data with no key.
 dependencies = [
-    "numpy>=1.24",
-    "pandas>=2.0",
+    "numpy>=1.24,<2.5",
+    "pandas>=2.0,<3.0.4",   # 3.0.4 was yanked (datetime segfaults); 3.0.4/3.0.5 both break the
+                            # byte-reproducibility goldens vs. the validated 3.0.3
     "scipy>=1.9",           # norm.cdf/ppf for the deflated/probabilistic Sharpe (vendored stats)
     "pyarrow>=10",          # parquet: sandbox IPC + catalog series reads
     "pypdf>=4.0",           # P1: extract text from a paper PDF
     "pyyaml>=6.0",          # module specs / catalog yaml
+    "markdown>=3.4",        # offline dashboard + public-site documentation renderer
+    "pygments>=2.14",       # syntax highlighting for rendered documentation
 ]
 
 # OPTIONAL extras — e.g. `pip install "penrose[charts]"`. Each feature degrades gracefully if
@@ -35,7 +35,14 @@ charts = ["matplotlib>=3.6"]         # equity-curve PNGs for the dashboard
 databento = ["databento>=0.30"]      # BYO point-in-time market-data adapter
 embed = ["fastembed>=0.3"]           # optional in-process corpus/vector retrieval
 mcp = ["mcp>=1.0"]                    # read-only MCP server (agent-queryable verdicts/proposals)
+open-science = ["cryptography>=41"]   # optional Ed25519 signing for reproducible research records
 test = ["pytest>=7"]
+dev = ["pytest>=7", "pytest-xdist>=3.6"] # opt-in parallel developer test runner
+
+[tool.pytest.ini_options]
+markers = [
+    "xdist_group(name): keep process/file-locking tests together in the opt-in loadgroup run",
+]
 
 # The `penrose` command (penrose/cli.py) and the optional read-only MCP server.
 [project.scripts]
@@ -47,3 +54,6 @@ where = ["src"]                      # penrose lives under src/penrose
 
 [tool.setuptools.package-dir]
 "" = "src"
+
+[tool.setuptools.package-data]
+penrose = ["PUBLISHER_PUBKEY", "sandbox_image/Dockerfile", "sandbox_image/requirements.lock", "sandbox_image/runner.py", "sandbox_image/reproduction.py", "vocabulary.json"]

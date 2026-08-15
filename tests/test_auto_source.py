@@ -204,3 +204,15 @@ def test_live_fred_smoke(tmp_path, monkeypatch):
     res2 = auto_source.resolve_and_archive(
         "us_10y_treasury", spec={"source": "fred", "id": "DGS10"}, data_dir=tmp_path)
     assert res2 is not None and res2["cached"] is True
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("fred", "calendar_day"),
+        ("tiingo", "exchange_session"),
+        ("coingecko", "utc_open_snapshot"),
+    ],
+)
+def test_auto_source_registers_the_declared_source_day_basis(source, expected):
+    entry = auto_source._build_entry("example", {"source": source}, "test", 7)
+    assert entry["day_basis"] == expected

@@ -1,0 +1,1487 @@
+{
+  "schema_version": 1,
+  "audiences": [
+    {
+      "id": "operator",
+      "label": "Operator"
+    },
+    {
+      "id": "researcher",
+      "label": "Researcher"
+    },
+    {
+      "id": "contributor",
+      "label": "Contributor"
+    },
+    {
+      "id": "module_author",
+      "label": "Module author"
+    },
+    {
+      "id": "public_reader",
+      "label": "Public reader"
+    }
+  ],
+  "canonical_links": [
+    {
+      "id": "gates",
+      "label": "Gate reference",
+      "target": "docs/GATES.md#the-gates",
+      "audiences": [
+        "operator",
+        "researcher",
+        "contributor",
+        "module_author",
+        "public_reader"
+      ]
+    },
+    {
+      "id": "verdicts",
+      "label": "Verdicts and routing states",
+      "target": "documentation/concepts/verdicts-and-routing.md#research-verdicts",
+      "audiences": [
+        "operator",
+        "researcher",
+        "contributor",
+        "module_author",
+        "public_reader"
+      ]
+    },
+    {
+      "id": "routing",
+      "label": "Routing states",
+      "target": "documentation/concepts/verdicts-and-routing.md#routing-states",
+      "audiences": [
+        "operator",
+        "researcher",
+        "contributor",
+        "module_author",
+        "public_reader"
+      ]
+    },
+    {
+      "id": "pipeline",
+      "label": "Pipeline gate stack",
+      "target": "documentation/concepts/gates.md#the-gate-stack",
+      "audiences": [
+        "operator",
+        "researcher",
+        "contributor",
+        "module_author",
+        "public_reader"
+      ]
+    },
+    {
+      "id": "human_gate",
+      "label": "Human gate",
+      "target": "docs/OPERATING.md#5-the-human-gate-p9",
+      "audiences": [
+        "operator",
+        "researcher",
+        "contributor",
+        "module_author",
+        "public_reader"
+      ]
+    },
+    {
+      "id": "glossary",
+      "label": "Glossary",
+      "target": "documentation/reference/glossary.md#glossary",
+      "audiences": [
+        "operator",
+        "researcher",
+        "contributor",
+        "module_author",
+        "public_reader"
+      ]
+    }
+  ],
+  "verdicts": [
+    {
+      "id": "kill",
+      "label": "kill",
+      "display": "Kill",
+      "verb": "killed",
+      "short_explanation": "The adequately powered claim failed one or more falsification gates.",
+      "canonical_link": "verdicts",
+      "audiences": [
+        "operator",
+        "researcher",
+        "contributor",
+        "module_author",
+        "public_reader"
+      ]
+    },
+    {
+      "id": "underpowered",
+      "label": "underpowered",
+      "display": "Underpowered",
+      "verb": "underpowered",
+      "short_explanation": "Available evidence cannot resolve a realistic effect from noise.",
+      "canonical_link": "verdicts",
+      "audiences": [
+        "operator",
+        "researcher",
+        "contributor",
+        "module_author",
+        "public_reader"
+      ]
+    },
+    {
+      "id": "watch",
+      "label": "watch",
+      "display": "Watch",
+      "verb": "watch",
+      "short_explanation": "The claim survived important gates but remains provisional or capped.",
+      "canonical_link": "verdicts",
+      "audiences": [
+        "operator",
+        "researcher",
+        "contributor",
+        "module_author",
+        "public_reader"
+      ]
+    },
+    {
+      "id": "research-supported",
+      "label": "research-supported",
+      "display": "Research supported",
+      "verb": "supported",
+      "short_explanation": "The claim survived the full configured process, including confirmation requirements.",
+      "canonical_link": "verdicts",
+      "audiences": [
+        "operator",
+        "researcher",
+        "contributor",
+        "module_author",
+        "public_reader"
+      ]
+    }
+  ],
+  "routing_states": [
+    {
+      "id": "rejected_unfalsifiable",
+      "label": "rejected_unfalsifiable",
+      "display": "Rejected: unfalsifiable",
+      "verb": "rejected as unfalsifiable",
+      "short_explanation": "The claim does not state a measurable outcome that the pipeline can falsify.",
+      "canonical_link": "routing",
+      "audiences": [
+        "operator",
+        "researcher",
+        "contributor",
+        "module_author",
+        "public_reader"
+      ]
+    },
+    {
+      "id": "rejected_infeasible",
+      "label": "rejected_infeasible",
+      "display": "Rejected: infeasible",
+      "verb": "rejected as infeasible",
+      "short_explanation": "The claimed edge does not clear the configured pre-backtest cost screen.",
+      "canonical_link": "routing",
+      "audiences": [
+        "operator",
+        "researcher",
+        "contributor",
+        "module_author",
+        "public_reader"
+      ]
+    },
+    {
+      "id": "duplicate",
+      "label": "duplicate",
+      "display": "Duplicate",
+      "verb": "duplicated",
+      "short_explanation": "The same claim was already adjudicated; this provenance state names the prior result without adding a new adjudication.",
+      "canonical_link": "routing",
+      "audiences": [
+        "operator",
+        "researcher",
+        "contributor",
+        "module_author",
+        "public_reader"
+      ]
+    },
+    {
+      "id": "needs_data",
+      "label": "needs_data",
+      "display": "Needs data",
+      "verb": "need data",
+      "short_explanation": "Required data is unavailable or cannot satisfy the contract.",
+      "canonical_link": "routing",
+      "audiences": [
+        "operator",
+        "researcher",
+        "contributor",
+        "module_author",
+        "public_reader"
+      ]
+    },
+    {
+      "id": "pending_module",
+      "label": "pending_module",
+      "display": "Pending module",
+      "verb": "pending module",
+      "short_explanation": "No trusted executor currently implements the claim.",
+      "canonical_link": "routing",
+      "audiences": [
+        "operator",
+        "researcher",
+        "contributor",
+        "module_author",
+        "public_reader"
+      ]
+    },
+    {
+      "id": "needs_implementer",
+      "label": "needs_implementer",
+      "display": "Needs implementer",
+      "verb": "need an implementer",
+      "short_explanation": "No capable module implementer is configured to reconstruct this claim; configure one (PENROSE_MODULE_IMPLEMENTER) to proceed.",
+      "canonical_link": "routing",
+      "audiences": [
+        "operator",
+        "researcher",
+        "contributor",
+        "module_author",
+        "public_reader"
+      ]
+    },
+    {
+      "id": "cannot_replicate",
+      "label": "cannot_replicate",
+      "display": "Cannot replicate",
+      "verb": "could not be replicated",
+      "short_explanation": "The available reconstruction is not faithful.",
+      "canonical_link": "routing",
+      "audiences": [
+        "operator",
+        "researcher",
+        "contributor",
+        "module_author",
+        "public_reader"
+      ]
+    },
+    {
+      "id": "needs_review",
+      "label": "needs_review",
+      "display": "Needs review",
+      "verb": "need review",
+      "short_explanation": "Binding, plausibility, or another integrity condition is ambiguous.",
+      "canonical_link": "routing",
+      "audiences": [
+        "operator",
+        "researcher",
+        "contributor",
+        "module_author",
+        "public_reader"
+      ]
+    },
+    {
+      "id": "needs_kind_review",
+      "label": "needs_kind_review",
+      "display": "Needs claim-kind review",
+      "verb": "need claim-kind review",
+      "short_explanation": "The coarse claim kind is ambiguous or conflicts with the fine-grained claim type, so adjudication is held.",
+      "canonical_link": "routing",
+      "audiences": [
+        "operator",
+        "researcher",
+        "contributor",
+        "module_author",
+        "public_reader"
+      ]
+    },
+    {
+      "id": "engine_error",
+      "label": "engine_error",
+      "display": "Engine error",
+      "verb": "engine errors",
+      "short_explanation": "The system failed before producing a trustworthy judgment.",
+      "canonical_link": "routing",
+      "audiences": [
+        "operator",
+        "researcher",
+        "contributor",
+        "module_author",
+        "public_reader"
+      ]
+    },
+    {
+      "id": "off_domain",
+      "label": "off_domain",
+      "display": "Off domain",
+      "verb": "off domain",
+      "short_explanation": "No supported quantitative performance claim was found.",
+      "canonical_link": "routing",
+      "audiences": [
+        "operator",
+        "researcher",
+        "contributor",
+        "module_author",
+        "public_reader"
+      ]
+    },
+    {
+      "id": "cannot_confirm",
+      "label": "cannot_confirm",
+      "display": "Cannot confirm",
+      "verb": "could not be confirmed",
+      "short_explanation": "Confirmation lacks adequate power or eligibility without spending the reserve.",
+      "canonical_link": "routing",
+      "audiences": [
+        "operator",
+        "researcher",
+        "contributor",
+        "module_author",
+        "public_reader"
+      ]
+    },
+    {
+      "id": "insufficient_data",
+      "label": "insufficient_data",
+      "display": "Insufficient data",
+      "verb": "insufficient data",
+      "short_explanation": "The available sample does not meet the minimum data requirement.",
+      "canonical_link": "routing",
+      "audiences": [
+        "operator",
+        "researcher",
+        "contributor",
+        "module_author",
+        "public_reader"
+      ]
+    },
+    {
+      "id": "reproduces_as_stated",
+      "label": "reproduces_as_stated",
+      "display": "Reproduces as stated",
+      "verb": "reproduces as stated",
+      "short_explanation": "The exact declared frozen portfolio reproduced its claimed metric; this is an internal-consistency result, not evidence of an edge.",
+      "canonical_link": "routing",
+      "audiences": [
+        "operator",
+        "researcher",
+        "contributor",
+        "module_author",
+        "public_reader"
+      ]
+    },
+    {
+      "id": "portfolio_underdetermined_as_stated",
+      "label": "portfolio_underdetermined_as_stated",
+      "display": "Portfolio underdetermined as stated",
+      "verb": "is underdetermined as stated",
+      "short_explanation": "The exact declared portfolio cannot be cleanly adjudicated as stated; it is neither a survivor nor a promotion candidate.",
+      "canonical_link": "routing",
+      "audiences": [
+        "operator",
+        "researcher",
+        "contributor",
+        "module_author",
+        "public_reader"
+      ]
+    }
+  ],
+  "kill_reasons": [
+    {
+      "id": "in_sample_only",
+      "sentence": "The effect exists in the training window but does not hold out-of-sample."
+    },
+    {
+      "id": "no_oos_edge",
+      "sentence": "The strategy shows no positive edge out-of-sample once the multiple-testing deflation is applied."
+    },
+    {
+      "id": "below_detection_floor",
+      "sentence": "The test isn't powerful enough to tell a realistic effect from noise."
+    },
+    {
+      "id": "data_unavailable",
+      "sentence": "Could not be tested - the required data isn't in the catalog."
+    },
+    {
+      "id": "overfit_cpcv",
+      "sentence": "Performance collapses under combinatorial purged cross-validation - consistent with overfitting."
+    },
+    {
+      "id": "unfaithful_spec",
+      "sentence": "The claim couldn't be turned into a faithful, testable specification."
+    },
+    {
+      "id": "unfaithful_module",
+      "sentence": "The generated test module didn't faithfully implement the claim."
+    },
+    {
+      "id": "unfalsifiable",
+      "sentence": "The claim isn't falsifiable as stated - no test could disconfirm it."
+    },
+    {
+      "id": "cost_sensitive",
+      "sentence": "The edge exists but is smaller than realistic round-trip trading costs."
+    },
+    {
+      "id": "cost_contingent",
+      "sentence": "Cost-contingent (capped at watch): The edge only survives if you can trade at the cheaper 'maker' price. At the normal 'taker' price it doesn't clear trading costs, so it's held at watch - never certified - until real fills prove the cheaper price is actually achievable."
+    },
+    {
+      "id": "edge_ci_zero",
+      "sentence": "The edge's confidence interval includes zero - it can't be told apart from no effect."
+    },
+    {
+      "id": "no_signal_alignment",
+      "sentence": "The signal doesn't line up with the returns it's supposed to predict."
+    },
+    {
+      "id": "parameter_fragile",
+      "sentence": "The result hinges on a fragile parameter choice - small changes break it."
+    },
+    {
+      "id": "portfolio_fragile",
+      "sentence": "The declared frozen portfolio fails a fixed adverse perturbation battery or depends too heavily on one leg."
+    },
+    {
+      "id": "regime_fragile",
+      "sentence": "The edge holds in only one market regime and breaks when conditions shift."
+    },
+    {
+      "id": "regime_mismatch",
+      "sentence": "The claim was tested in a market regime that doesn't match the one it targets."
+    },
+    {
+      "id": "walk_forward_drift",
+      "sentence": "Performance drifts away out-of-sample under walk-forward testing."
+    }
+  ],
+  "gates": [
+    {
+      "id": "gate_01",
+      "label": "Reconstruction fidelity",
+      "short_explanation": "a strategy that was described loosely enough that the tested version is not the real one.",
+      "canonical_link": "gates",
+      "audiences": [
+        "operator",
+        "researcher",
+        "contributor",
+        "module_author",
+        "public_reader"
+      ]
+    },
+    {
+      "id": "gate_02",
+      "label": "The firewall and the locked holdout",
+      "short_explanation": "the most common self-deception in quant research, reusing your test data until the strategy passes.",
+      "canonical_link": "gates",
+      "audiences": [
+        "operator",
+        "researcher",
+        "contributor",
+        "module_author",
+        "public_reader"
+      ]
+    },
+    {
+      "id": "gate_03",
+      "label": "Deflated Sharpe Ratio, the spine",
+      "short_explanation": "an impressive Sharpe that is impressive only because you tried hundreds of variations and kept the best one.",
+      "canonical_link": "gates",
+      "audiences": [
+        "operator",
+        "researcher",
+        "contributor",
+        "module_author",
+        "public_reader"
+      ]
+    },
+    {
+      "id": "gate_04",
+      "label": "Three-fold sign stability",
+      "short_explanation": "an edge that only exists in one stretch of time.",
+      "canonical_link": "gates",
+      "audiences": [
+        "operator",
+        "researcher",
+        "contributor",
+        "module_author",
+        "public_reader"
+      ]
+    },
+    {
+      "id": "gate_05",
+      "label": "Regime fragility",
+      "short_explanation": "an edge that lives entirely in one market condition.",
+      "canonical_link": "gates",
+      "audiences": [
+        "operator",
+        "researcher",
+        "contributor",
+        "module_author",
+        "public_reader"
+      ]
+    },
+    {
+      "id": "gate_06",
+      "label": "Bootstrap edge interval",
+      "short_explanation": "an edge that is not distinguishable from zero once you account for small-sample noise.",
+      "canonical_link": "gates",
+      "audiences": [
+        "operator",
+        "researcher",
+        "contributor",
+        "module_author",
+        "public_reader"
+      ]
+    },
+    {
+      "id": "gate_07",
+      "label": "Permutation, the signal-alignment check",
+      "short_explanation": "a strategy that profits by accident rather than because the signal actually lines up with the outcome.",
+      "canonical_link": "gates",
+      "audiences": [
+        "operator",
+        "researcher",
+        "contributor",
+        "module_author",
+        "public_reader"
+      ]
+    },
+    {
+      "id": "gate_08",
+      "label": "Walk-forward consistency",
+      "short_explanation": "parameters that drift, so the settings that worked early stop working later.",
+      "canonical_link": "gates",
+      "audiences": [
+        "operator",
+        "researcher",
+        "contributor",
+        "module_author",
+        "public_reader"
+      ]
+    },
+    {
+      "id": "gate_09",
+      "label": "Cost and capacity",
+      "short_explanation": "an edge that exists on paper but not after you pay to trade it, or one that evaporates at any meaningful size.",
+      "canonical_link": "gates",
+      "audiences": [
+        "operator",
+        "researcher",
+        "contributor",
+        "module_author",
+        "public_reader"
+      ]
+    },
+    {
+      "id": "gate_10",
+      "label": "Power-aware \"underpowered\" labeling",
+      "short_explanation": "the mistake of calling a thin-data result \"dead\" when you simply could not have detected a real edge with so little data.",
+      "canonical_link": "gates",
+      "audiences": [
+        "operator",
+        "researcher",
+        "contributor",
+        "module_author",
+        "public_reader"
+      ]
+    },
+    {
+      "id": "gate_11",
+      "label": "Persistence-matched null",
+      "short_explanation": "the risk of certifying a signal that only looks real because it drifted in one direction for a long time.",
+      "canonical_link": "gates",
+      "audiences": [
+        "operator",
+        "researcher",
+        "contributor",
+        "module_author",
+        "public_reader"
+      ]
+    },
+    {
+      "id": "gate_12",
+      "label": "Resolution estimate on \"underpowered\"",
+      "short_explanation": "the dead-end feeling of an `underpowered` verdict.",
+      "canonical_link": "gates",
+      "audiences": [
+        "operator",
+        "researcher",
+        "contributor",
+        "module_author",
+        "public_reader"
+      ]
+    },
+    {
+      "id": "gate_13",
+      "label": "Dead-state null",
+      "short_explanation": "a subtle calibration failure where a method cannot represent a truly dead signal and so drifts into certifying noise.",
+      "canonical_link": "gates",
+      "audiences": [
+        "operator",
+        "researcher",
+        "contributor",
+        "module_author",
+        "public_reader"
+      ]
+    },
+    {
+      "id": "gate_14",
+      "label": "Cost-sensitivity (breakeven cost)",
+      "short_explanation": "a verdict that looks robust at one cost assumption but flips at a slightly higher one.",
+      "canonical_link": "gates",
+      "audiences": [
+        "operator",
+        "researcher",
+        "contributor",
+        "module_author",
+        "public_reader"
+      ]
+    },
+    {
+      "id": "gate_15",
+      "label": "Corpus isolation and mechanism",
+      "short_explanation": "an idea with no relatives and no story.",
+      "canonical_link": "gates",
+      "audiences": [
+        "operator",
+        "researcher",
+        "contributor",
+        "module_author",
+        "public_reader"
+      ]
+    },
+    {
+      "id": "gate_16",
+      "label": "Combinatorial purged cross-validation (CPCV)",
+      "short_explanation": "an edge that survives one chronological train/test split but not the many recombined splits a careful evaluator would try.",
+      "canonical_link": "gates",
+      "audiences": [
+        "operator",
+        "researcher",
+        "contributor",
+        "module_author",
+        "public_reader"
+      ]
+    },
+    {
+      "id": "gate_17",
+      "label": "Declared regime scope",
+      "short_explanation": "the unfairness of killing a claim that never *claimed* to work everywhere.",
+      "canonical_link": "gates",
+      "audiences": [
+        "operator",
+        "researcher",
+        "contributor",
+        "module_author",
+        "public_reader"
+      ]
+    },
+    {
+      "id": "gate_18",
+      "label": "Tail-risk / widow-maker (default-on)",
+      "short_explanation": "a stable, well-deflated strategy that nonetheless has a bounded upside and an unbounded downside, the short-volatility / positive-carry profile that works 95% of the time and then a rare event annihilates it.",
+      "canonical_link": "gates",
+      "audiences": [
+        "operator",
+        "researcher",
+        "contributor",
+        "module_author",
+        "public_reader"
+      ]
+    },
+    {
+      "id": "gate_19",
+      "label": "Data-granularity check (at the input boundary)",
+      "short_explanation": "the silent, confident-but-wrong verdict that results from feeding data at the wrong sampling frequency, e.g. intraday bars to a rule written for daily data.",
+      "canonical_link": "gates",
+      "audiences": [
+        "operator",
+        "researcher",
+        "contributor",
+        "module_author",
+        "public_reader"
+      ]
+    },
+    {
+      "id": "gate_20",
+      "label": "Parameter-robustness and fragility (default-on)",
+      "short_explanation": "an edge that exists only at one lucky parameter setting - the classic overfit a single backtest at a hand-picked configuration hides.",
+      "canonical_link": "gates",
+      "audiences": [
+        "operator",
+        "researcher",
+        "contributor",
+        "module_author",
+        "public_reader"
+      ]
+    }
+  ],
+  "pipeline": {
+    "stages": [
+      {
+        "id": "P1",
+        "name": "Ingest",
+        "description": "Read the paper. Extract text. Flag injection patterns. Source text is untrusted data.",
+        "kills": false,
+        "canonical_link": "pipeline",
+        "audiences": [
+          "operator",
+          "researcher",
+          "contributor",
+          "module_author",
+          "public_reader"
+        ]
+      },
+      {
+        "id": "P2",
+        "name": "Claim Extraction",
+        "description": "LLM extracts falsifiable claims. Each MUST carry a verbatim source_span. No span = no claim.",
+        "kills": false,
+        "canonical_link": "pipeline",
+        "audiences": [
+          "operator",
+          "researcher",
+          "contributor",
+          "module_author",
+          "public_reader"
+        ]
+      },
+      {
+        "id": "P3",
+        "name": "Falsifiability",
+        "description": "LLM routes: deterministic-testable, generated-module-testable, qualitative-only, or unfalsifiable (kill).",
+        "kills": true,
+        "canonical_link": "pipeline",
+        "audiences": [
+          "operator",
+          "researcher",
+          "contributor",
+          "module_author",
+          "public_reader"
+        ]
+      },
+      {
+        "id": "P4",
+        "name": "Fee-curve Filter",
+        "description": "Computes fee at expected trading price. Kills anything whose edge sits below the fee. Free before any backtest.",
+        "kills": true,
+        "canonical_link": "pipeline",
+        "audiences": [
+          "operator",
+          "researcher",
+          "contributor",
+          "module_author",
+          "public_reader"
+        ]
+      },
+      {
+        "id": "P5",
+        "name": "Dedup",
+        "description": "Claim-id and embedding similarity lookup. >=0.92 = terminal duplicate provenance, 0.75–0.92 = review, <0.75 = novel.",
+        "kills": false,
+        "canonical_link": "pipeline",
+        "audiences": [
+          "operator",
+          "researcher",
+          "contributor",
+          "module_author",
+          "public_reader"
+        ]
+      },
+      {
+        "id": "P6",
+        "name": "Module Routing",
+        "description": "Check registry for matching module. If none, generate ModuleSpec. Pipeline continues - does not block.",
+        "kills": false,
+        "canonical_link": "pipeline",
+        "audiences": [
+          "operator",
+          "researcher",
+          "contributor",
+          "module_author",
+          "public_reader"
+        ]
+      },
+      {
+        "id": "P7",
+        "name": "Backtest",
+        "description": "DSR + 3-fold + locked holdout + fee + slippage + capacity. The discipline stack.",
+        "kills": false,
+        "canonical_link": "pipeline",
+        "audiences": [
+          "operator",
+          "researcher",
+          "contributor",
+          "module_author",
+          "public_reader"
+        ]
+      },
+      {
+        "id": "P8",
+        "name": "Verdict + Principle",
+        "description": "Produces proposed verdict (kill/watch/research-supported). If N≥3 kills with consistent reason → propose principle.",
+        "kills": false,
+        "canonical_link": "pipeline",
+        "audiences": [
+          "operator",
+          "researcher",
+          "contributor",
+          "module_author",
+          "public_reader"
+        ]
+      },
+      {
+        "id": "G5",
+        "name": "Corpus Advisory",
+        "description": "Post-verdict mechanism-neighbor context from the corpus. Advisory only; it never changes labels.",
+        "kills": false,
+        "canonical_link": "pipeline",
+        "audiences": [
+          "operator",
+          "researcher",
+          "contributor",
+          "module_author",
+          "public_reader"
+        ]
+      },
+      {
+        "id": "P9",
+        "name": "Human Review",
+        "description": "The COMMIT gate. Proposals sit in Action Required until approved. Only path to committed knowledge.",
+        "kills": false,
+        "canonical_link": "human_gate",
+        "audiences": [
+          "operator",
+          "researcher",
+          "contributor",
+          "module_author",
+          "public_reader"
+        ]
+      }
+    ]
+  },
+  "dashboard_glossary": [
+    {
+      "id": "pipeline_atom",
+      "category": "pipeline",
+      "term": "Atom",
+      "definition": "The unit of knowledge in the brain. One short statement with provenance, scope, and trust.",
+      "audiences": [
+        "operator",
+        "researcher"
+      ]
+    },
+    {
+      "id": "pipeline_backtest",
+      "category": "pipeline",
+      "term": "Backtest",
+      "definition": "Running a strategy against historical data under DSR + 3-fold + locked holdout + fee + capacity discipline.",
+      "audiences": [
+        "operator",
+        "researcher"
+      ]
+    },
+    {
+      "id": "pipeline_capacity",
+      "category": "pipeline",
+      "term": "Capacity",
+      "definition": "Max notional a strategy can trade before its own market impact erodes the edge. Definition: max notional before impact > fee + slippage + 0.5·edge.",
+      "audiences": [
+        "operator",
+        "researcher"
+      ]
+    },
+    {
+      "id": "pipeline_claim",
+      "category": "pipeline",
+      "term": "Claim",
+      "definition": "A single falsifiable prediction extracted from a paper. Must carry a verbatim source_span. One paper yields many claims (per-claim decisions).",
+      "audiences": [
+        "operator",
+        "researcher"
+      ]
+    },
+    {
+      "id": "pipeline_cold_start_registry",
+      "category": "pipeline",
+      "term": "Cold-start registry",
+      "definition": "The module registry starts empty by design. Every module is created in response to a real paper requiring it.",
+      "audiences": [
+        "operator",
+        "researcher"
+      ]
+    },
+    {
+      "id": "pipeline_decision",
+      "category": "pipeline",
+      "term": "Decision",
+      "definition": "The verdict on one claim: kill / watch / research-supported. Each has a kill_reason (if killed) and full metrics.",
+      "audiences": [
+        "operator",
+        "researcher"
+      ]
+    },
+    {
+      "id": "pipeline_dsr",
+      "category": "pipeline",
+      "term": "DSR",
+      "definition": "Deflated Sharpe Ratio. Sharpe deflated by trial count (multiple-testing correction). The more candidates screened, the higher the bar.",
+      "audiences": [
+        "operator",
+        "researcher"
+      ]
+    },
+    {
+      "id": "pipeline_module_spec_generation",
+      "category": "pipeline",
+      "term": "Module spec generation",
+      "definition": "When P6 finds no registered module, the system generates a ModuleSpec YAML for the operator to implement.",
+      "audiences": [
+        "operator",
+        "researcher",
+        "module_author"
+      ]
+    },
+    {
+      "id": "pipeline_fee_curve",
+      "category": "pipeline",
+      "term": "Fee curve",
+      "definition": "Polymarket fee: C·feeRate·p(1−p). Peaks at 50¢ (~1.8% crypto), →0 at tails. Structurally subsidizes structural strategies, penalizes directional coin-flips.",
+      "audiences": [
+        "operator",
+        "researcher"
+      ]
+    },
+    {
+      "id": "pipeline_availability_hazard",
+      "category": "pipeline",
+      "term": "Availability hazard",
+      "definition": "We assumed you could get the cheaper passive ('maker') fill, but a daily price bar can't prove that fill would have happened. Until forward, real fills confirm it, treat the cost - and the edge - as unproven.",
+      "audiences": [
+        "operator",
+        "researcher",
+        "contributor",
+        "module_author",
+        "public_reader"
+      ]
+    },
+    {
+      "id": "pipeline_firewall",
+      "category": "pipeline",
+      "term": "Firewall",
+      "definition": "Backtests author proposals; humans commit; dreaming and chat cannot author at all. Enforced via two-OAuth pattern.",
+      "audiences": [
+        "operator",
+        "researcher",
+        "contributor"
+      ]
+    },
+    {
+      "id": "pipeline_holdout_locked",
+      "category": "pipeline",
+      "term": "Holdout (locked)",
+      "definition": "A final time window reserved for one-time validation. First call burns the lock; subsequent peeks refused.",
+      "audiences": [
+        "operator",
+        "researcher",
+        "contributor"
+      ]
+    },
+    {
+      "id": "pipeline_kill",
+      "category": "pipeline",
+      "term": "Kill",
+      "definition": "A verdict that the claim did not survive the discipline stack. Every kill carries a kill_reason from the enum.",
+      "audiences": [
+        "operator",
+        "researcher"
+      ]
+    },
+    {
+      "id": "pipeline_kill_reason",
+      "category": "pipeline",
+      "term": "Kill reason",
+      "definition": "Enum tag explaining why a claim was killed: fee_curve, no_oos_edge, in_sample_only, low_edge_t, capacity_too_small, regime_fragile, data_unavailable, etc. Duplicate is provenance, never a kill reason.",
+      "audiences": [
+        "operator",
+        "researcher",
+        "contributor",
+        "module_author"
+      ]
+    },
+    {
+      "id": "pipeline_regime_fragile",
+      "category": "pipeline",
+      "term": "regime_fragile",
+      "definition": "Kill: a positive edge that collapses (keeps <25% of its per-trade edge) once its single best calendar regime - weekday/weekend, day-of-week, or intraday session - is removed. The signal is real but lives in one regime, so it is fragile in production. Each regime partition is also counted as a trial in the DSR deflation.",
+      "audiences": [
+        "operator",
+        "researcher",
+        "contributor",
+        "module_author"
+      ]
+    },
+    {
+      "id": "pipeline_module",
+      "category": "pipeline",
+      "term": "Module",
+      "definition": "An implementation of a testable strategy class. Lives at modules/<id>/impl.py. Discovered via __strategy_class__ aliases.",
+      "audiences": [
+        "operator",
+        "researcher",
+        "contributor",
+        "module_author"
+      ]
+    },
+    {
+      "id": "pipeline_module_spec",
+      "category": "pipeline",
+      "term": "ModuleSpec",
+      "definition": "YAML document describing what a module should do: claim translation, inputs, signal logic, kill criterion, unknowns.",
+      "audiences": [
+        "operator",
+        "researcher",
+        "contributor",
+        "module_author"
+      ]
+    },
+    {
+      "id": "pipeline_principle",
+      "category": "pipeline",
+      "term": "Principle",
+      "definition": "A generalization extracted from N≥3 kills with consistent kill_reason + strategy class. The compounding asset. Backed by supporting_kills.",
+      "audiences": [
+        "operator",
+        "researcher"
+      ]
+    },
+    {
+      "id": "pipeline_proposal",
+      "category": "pipeline",
+      "term": "Proposal",
+      "definition": "A P8 output queued in Action Required. Not yet committed to the brain. Awaits human approval at P9.",
+      "audiences": [
+        "operator",
+        "researcher"
+      ]
+    },
+    {
+      "id": "pipeline_provenance",
+      "category": "pipeline",
+      "term": "Provenance",
+      "definition": "Every atom carries source_id, source_span, model version, reviewer identity, timestamp. Typed-edge chain walkable in both directions.",
+      "audiences": [
+        "operator",
+        "researcher",
+        "contributor"
+      ]
+    },
+    {
+      "id": "pipeline_regime_conditional",
+      "category": "pipeline",
+      "term": "Regime-conditional",
+      "definition": "(Planned) Splitting backtest results by regime (vol regime, weekday/weekend, trend). Patterns emerge from data - not pre-baked detection.",
+      "audiences": [
+        "operator",
+        "researcher"
+      ]
+    },
+    {
+      "id": "pipeline_research_supported",
+      "category": "pipeline",
+      "term": "Research-supported",
+      "definition": "The strongest positive verdict. Survived all gates. Does NOT mean \"go trade\" - means external paper-trading warranted, out of Penrose scope.",
+      "audiences": [
+        "operator",
+        "researcher",
+        "public_reader"
+      ]
+    },
+    {
+      "id": "pipeline_three_fold_consistency",
+      "category": "pipeline",
+      "term": "3-fold consistency",
+      "definition": "Sharpe across three contiguous time folds. All must be same-sign to pass. Kills regime-fragile strategies.",
+      "audiences": [
+        "operator",
+        "researcher"
+      ]
+    },
+    {
+      "id": "pipeline_watch",
+      "category": "pipeline",
+      "term": "Watch",
+      "definition": "Inconclusive verdict. OOS performance in the watch band (DSR 0.90–0.95) - not strong enough to promote, not weak enough to kill.",
+      "audiences": [
+        "operator",
+        "researcher"
+      ]
+    },
+    {
+      "id": "architecture_brain",
+      "category": "architecture",
+      "term": "Brain",
+      "definition": "Penrose's native knowledge store: a local SQLite store of atoms, typed edges, and embeddings. No external service is required.",
+      "audiences": [
+        "operator",
+        "researcher",
+        "contributor"
+      ]
+    },
+    {
+      "id": "architecture_brain_reader",
+      "category": "architecture",
+      "term": "BrainReader",
+      "definition": "Read-only brain client. Used by retrieval, dedup, dreaming, chat pre-flight. Cannot write.",
+      "audiences": [
+        "operator",
+        "researcher",
+        "contributor"
+      ]
+    },
+    {
+      "id": "architecture_contract",
+      "category": "architecture",
+      "term": "Contract",
+      "definition": "The data vocabulary Penrose uses to request data. Defines Series, Unavailable, DataBundle with provenance. The boundary between Penrose and the data service.",
+      "audiences": [
+        "operator",
+        "researcher",
+        "contributor",
+        "module_author"
+      ]
+    },
+    {
+      "id": "architecture_data_service",
+      "category": "architecture",
+      "term": "Data service",
+      "definition": "A separate project that implements the data contract. Fetches from venues, stores, serves point-in-time. Penrose never touches venues directly.",
+      "audiences": [
+        "operator",
+        "researcher",
+        "contributor",
+        "module_author"
+      ]
+    },
+    {
+      "id": "architecture_model_layer",
+      "category": "architecture",
+      "term": "Model layer",
+      "definition": "LLM abstraction. Named roles map to providers/models via config. Swap by editing config. Budget caps + content-hash cache.",
+      "audiences": [
+        "operator",
+        "contributor"
+      ]
+    },
+    {
+      "id": "architecture_write_endpoint",
+      "category": "architecture",
+      "term": "Write endpoint",
+      "definition": "Localhost-only POST endpoint for chat submissions. Origin-validated + per-launch token. Writes to inbox/ only - never to brain/state.",
+      "audiences": [
+        "operator",
+        "contributor"
+      ]
+    },
+    {
+      "id": "architecture_promotion_client",
+      "category": "architecture",
+      "term": "PromotionClient",
+      "definition": "Read-write brain client. Constructed ONLY after human approval at P9. The single knowledge-write path.",
+      "audiences": [
+        "operator",
+        "contributor"
+      ]
+    },
+    {
+      "id": "architecture_sanitization",
+      "category": "architecture",
+      "term": "Sanitization",
+      "definition": "All source text treated as untrusted data, never instructions. Injection patterns flagged. Never reaches a system-prompt slot.",
+      "audiences": [
+        "operator",
+        "researcher",
+        "contributor"
+      ]
+    },
+    {
+      "id": "architecture_research_engine",
+      "category": "architecture",
+      "term": "Research engine",
+      "definition": "Penrose is a research engine, not a trading engine. No execution path, no order placement, no live capital.",
+      "audiences": [
+        "operator",
+        "researcher",
+        "contributor",
+        "public_reader"
+      ]
+    },
+    {
+      "id": "architecture_local_first",
+      "category": "architecture",
+      "term": "Local-first",
+      "definition": "v1 runs on the operator machine. Docker only for the optional code sandbox; no cloud, no web auth, no billing.",
+      "audiences": [
+        "operator",
+        "researcher",
+        "contributor",
+        "public_reader"
+      ]
+    },
+    {
+      "id": "data_as_of_query",
+      "category": "data",
+      "term": "As-of query",
+      "definition": "A data request with a point-in-time constraint: \"give me what was knowable at time T.\" Prevents look-ahead leakage.",
+      "audiences": [
+        "operator",
+        "researcher",
+        "contributor",
+        "module_author"
+      ]
+    },
+    {
+      "id": "data_provenance",
+      "category": "data",
+      "term": "Provenance (data)",
+      "definition": "Every series carries a tag: coinbase-live, deribit-live, synthetic, kalshi-live. A verdict on synthetic data is tagged provisional.",
+      "audiences": [
+        "operator",
+        "researcher",
+        "contributor",
+        "module_author"
+      ]
+    },
+    {
+      "id": "data_series",
+      "category": "data",
+      "term": "Series",
+      "definition": "One time series with provenance attached. The basic unit the data contract delivers.",
+      "audiences": [
+        "operator",
+        "researcher",
+        "contributor",
+        "module_author"
+      ]
+    },
+    {
+      "id": "data_survivorship_fix",
+      "category": "data",
+      "term": "Survivorship fix",
+      "definition": "Recording market CREATION events, not just snapshots. Prevents survivorship bias in calibration and longshot studies.",
+      "audiences": [
+        "operator",
+        "researcher",
+        "contributor",
+        "module_author"
+      ]
+    },
+    {
+      "id": "data_synthetic",
+      "category": "data",
+      "term": "Synthetic",
+      "definition": "Generated data used when live data is unavailable. Tagged in provenance. Verdicts on synthetic inputs are provisional.",
+      "audiences": [
+        "operator",
+        "researcher",
+        "contributor",
+        "module_author"
+      ]
+    },
+    {
+      "id": "data_unavailable",
+      "category": "data",
+      "term": "Unavailable",
+      "definition": "Returned instead of a Series when the contract cannot be satisfied. Routed to Action Required. Never silently interpolated.",
+      "audiences": [
+        "operator",
+        "researcher",
+        "contributor",
+        "module_author"
+      ]
+    },
+    {
+      "id": "claim_type_relative_sharpe",
+      "category": "pipeline",
+      "term": "relative_sharpe",
+      "definition": "A first-class claim that a declared candidate return series has a higher Sharpe ratio than a declared benchmark. Penrose compiles it into an in-sample-volatility-matched signed spread before P7.",
+      "audiences": [
+        "operator",
+        "researcher",
+        "contributor",
+        "module_author"
+      ]
+    },
+    {
+      "id": "metric_candidate_sharpe",
+      "category": "pipeline",
+      "term": "candidate_sharpe",
+      "definition": "The annualized Sharpe ratio of the declared candidate leg, reported from the in-sample prefix for relative-Sharpe auditability.",
+      "audiences": [
+        "operator",
+        "researcher"
+      ]
+    },
+    {
+      "id": "metric_benchmark_sharpe",
+      "category": "pipeline",
+      "term": "benchmark_sharpe",
+      "definition": "The annualized Sharpe ratio of the declared benchmark leg, reported from the in-sample prefix for relative-Sharpe auditability.",
+      "audiences": [
+        "operator",
+        "researcher"
+      ]
+    },
+    {
+      "id": "metric_sharpe_difference",
+      "category": "pipeline",
+      "term": "sharpe_difference",
+      "definition": "Candidate Sharpe minus benchmark Sharpe over the in-sample prefix; its sign matches the mean of the correctly volatility-matched spread on that prefix.",
+      "audiences": [
+        "operator",
+        "researcher"
+      ]
+    },
+    {
+      "id": "metric_vol_match_ratio",
+      "category": "pipeline",
+      "term": "vol_match_ratio",
+      "definition": "The candidate-to-benchmark volatility ratio estimated once on the in-sample prefix and frozen when constructing the relative-Sharpe signed series. It is audit metadata, not a tradeable position.",
+      "audiences": [
+        "operator",
+        "researcher"
+      ]
+    },
+    {
+      "id": "metric_oos_psr",
+      "category": "pipeline",
+      "term": "OOS PSR",
+      "definition": "The probability that out-of-sample risk-adjusted performance exceeds its reference level.",
+      "audiences": [
+        "operator",
+        "researcher"
+      ]
+    },
+    {
+      "id": "metric_oos_sharpe",
+      "category": "pipeline",
+      "term": "OOS Sharpe",
+      "definition": "Risk-adjusted performance measured only in the out-of-sample window.",
+      "audiences": [
+        "operator",
+        "researcher"
+      ]
+    },
+    {
+      "id": "metric_edge_t",
+      "category": "pipeline",
+      "term": "edge_t",
+      "definition": "The t-statistic for whether the estimated per-trade edge differs from zero.",
+      "audiences": [
+        "operator",
+        "researcher"
+      ]
+    },
+    {
+      "id": "metric_three_fold",
+      "category": "pipeline",
+      "term": "3-fold",
+      "definition": "Performance across three contiguous time splits used to check sign stability.",
+      "audiences": [
+        "operator",
+        "researcher"
+      ]
+    },
+    {
+      "id": "metric_capacity_usd",
+      "category": "pipeline",
+      "term": "capacity $",
+      "definition": "Estimated dollar notional the strategy can support before market impact erodes the edge.",
+      "audiences": [
+        "operator",
+        "researcher"
+      ]
+    },
+    {
+      "id": "metric_trades",
+      "category": "pipeline",
+      "term": "trades",
+      "definition": "The number of out-of-sample observations treated as trades by the test.",
+      "audiences": [
+        "operator",
+        "researcher"
+      ]
+    },
+    {
+      "id": "metric_cvar_5",
+      "category": "pipeline",
+      "term": "CVaR-5",
+      "definition": "The average return among the worst five percent of observed outcomes.",
+      "audiences": [
+        "operator",
+        "researcher"
+      ]
+    },
+    {
+      "id": "metric_tail_ratio",
+      "category": "pipeline",
+      "term": "tail_ratio",
+      "definition": "The relative size of favorable tail outcomes compared with adverse tail outcomes.",
+      "audiences": [
+        "operator",
+        "researcher"
+      ]
+    },
+    {
+      "id": "metric_worst_vs_typical",
+      "category": "pipeline",
+      "term": "worst-vs-typical",
+      "definition": "The worst observed loss compared with the size of a typical outcome.",
+      "audiences": [
+        "operator",
+        "researcher"
+      ]
+    },
+    {
+      "id": "metric_mde_ic",
+      "category": "pipeline",
+      "term": "MDE IC",
+      "definition": "The smallest information coefficient the available sample is powered to detect.",
+      "audiences": [
+        "operator",
+        "researcher"
+      ]
+    },
+    {
+      "id": "metric_prob_oos_loss",
+      "category": "pipeline",
+      "term": "prob_oos_loss",
+      "definition": "The share of cross-validation paths with negative out-of-sample performance.",
+      "audiences": [
+        "operator",
+        "researcher"
+      ]
+    },
+    {
+      "id": "metric_haircut",
+      "category": "pipeline",
+      "term": "haircut",
+      "definition": "The reduction from the headline estimate to the cross-validated estimate.",
+      "audiences": [
+        "operator",
+        "researcher"
+      ]
+    },
+    {
+      "id": "metric_pbo",
+      "category": "pipeline",
+      "term": "PBO",
+      "definition": "The estimated probability that model selection chose an overfit configuration.",
+      "audiences": [
+        "operator",
+        "researcher"
+      ]
+    }
+  ]
+}

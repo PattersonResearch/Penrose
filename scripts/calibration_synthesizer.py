@@ -18,7 +18,7 @@ from penrose.confirmation import validate_firewall  # noqa: E402
 from penrose.corpus import build  # noqa: E402
 from penrose.dream import create_manifest, record_candidates, register_search  # noqa: E402
 from penrose.pipeline import p7_backtest as p7, stages  # noqa: E402
-from penrose.synthesize import normalize  # noqa: E402
+from penrose.synthesize import build_generation_funnel, normalize  # noqa: E402
 
 
 def _noise_concepts() -> list[dict]:
@@ -39,12 +39,104 @@ def _noise_concepts() -> list[dict]:
     return rows
 
 
-def _placebo_loop() -> tuple[int, bool]:
+_CALIBRATION_CAPABILITIES = {
+    "series": {"stress_signal": {}, "trade_series": {}},
+    "catalog_available": True,
+}
+
+
+def _calibration_candidate(*, inspired_by: list[str], signal: str = "zscore(stress_signal, 20)",
+                           trade_series: str = "trade_series", statement: str = "candidate") -> dict:
+    return {
+        "statement": statement, "mechanism": "deterministic calibration",
+        "scope": "synthetic", "horizon": "1d", "strategy_class": "calibration",
+        "candidate_class": "testable_now", "inspired_by": inspired_by,
+        "falsifier": "no effect",
+        "spec": {"signal": signal, "trade_series": trade_series, "position_map": "sign"},
+    }
+
+
+def _funnel_for(raw: list[dict], graph: dict, capabilities: object) -> tuple[list[dict], dict]:
+    _claims, normalized = normalize("calib-degraded", raw, graph, capabilities)
+    funnel = build_generation_funnel(
+        {"generation_budget": len(raw), "candidates_generated": len(normalized)}, normalized)
+    return normalized, funnel
+
+
+def _degraded_controls() -> list[tuple[str, bool]]:
+    candidate = _calibration_candidate(inspired_by=["cross-1"])
+    cross_graph = {"nodes": [{"node_id": "cross-1", "level": "cross_family_mechanism"}]}
+
+    empty_normalized, empty_funnel = _funnel_for(
+        [candidate], {"nodes": []}, _CALIBRATION_CAPABILITIES)
+    empty_corpus_ok = (
+        len(empty_normalized) == 1 and not empty_normalized[0]["admitted"]
+        and empty_funnel["zero_yield_stage"] == "admitted"
+    )
+
+    zero_abs_normalized, zero_abs_funnel = _funnel_for(
+        # A corpus with nodes but no cross-family abstraction has no valid synthesis anchor.
+        [_calibration_candidate(inspired_by=["missing-cross-family"])],
+        {"nodes": [{"node_id": "family-1", "level": "family_principle"}]},
+        _CALIBRATION_CAPABILITIES,
+    )
+    zero_abstractions_ok = (
+        len(zero_abs_normalized) == 1 and not zero_abs_normalized[0]["admitted"]
+        and zero_abs_funnel["zero_yield_stage"] == "admitted"
+    )
+
+    malformed_capabilities_ok = True
+    for capabilities in ({}, {"series": None}, {"series": [], "catalog_available": True}):
+        normalized, _funnel = _funnel_for(
+            [_calibration_candidate(
+                inspired_by=["cross-1"], signal="zscore(made_up_series, 20)",
+                trade_series="made_up_series")], cross_graph, capabilities)
+        malformed_capabilities_ok &= (
+            len(normalized) == 1 and normalized[0]["admitted"] is False
+            and normalized[0]["reconstructable"] is False
+            and normalized[0]["reconstructable_reason"].startswith("capabilities_unavailable:")
+        )
+
+    rejected_raw = [
+        _calibration_candidate(
+            inspired_by=["cross-1"], signal="not valid dsl ((",
+            statement=f"rejected-{i}")
+        for i in range(2)
+    ]
+    rejected_normalized, rejected_funnel = _funnel_for(
+        rejected_raw, cross_graph, _CALIBRATION_CAPABILITIES)
+    all_slots_rejected_ok = (
+        len(rejected_normalized) == 2
+        and not any(row["admitted"] for row in rejected_normalized)
+        and rejected_funnel["zero_yield_stage"] == "schema_valid"
+        and rejected_funnel["zero_yield_reason"]
+    )
+
+    recoverable = _calibration_candidate(
+        inspired_by=["cross-1"], signal="zscore( STRESS_SIGNAL , 20)",
+        trade_series=" TRADE_SERIES ", statement="mechanical typo candidate")
+    repaired_normalized, _repaired_funnel = _funnel_for(
+        [recoverable], cross_graph, _CALIBRATION_CAPABILITIES)
+    planted_repair_ok = (
+        len(repaired_normalized) == 1 and repaired_normalized[0]["repaired"] is True
+        and repaired_normalized[0]["admitted"] is True
+    )
+
+    return [
+        ("synthesizer degraded: empty corpus admits zero", empty_corpus_ok),
+        ("synthesizer degraded: zero abstractions admit zero", zero_abstractions_ok),
+        ("synthesizer degraded: malformed capabilities fail closed", malformed_capabilities_ok),
+        ("synthesizer degraded: all slots rejected with funnel reason", bool(all_slots_rejected_ok)),
+        ("synthesizer degraded: planted typo repaired and admitted", planted_repair_ok),
+    ]
+
+
+def _placebo_loop() -> tuple[int, bool, bool]:
     """Run noise through corpus -> synthesis normalization/registration -> firewall -> P7/P8."""
     graph = build(_noise_concepts(), min_support=3, current_year=2026)
     mechanisms = [n for n in graph["nodes"] if n.get("level") == "cross_family_mechanism"]
     if not mechanisms:
-        return -1, False
+        return -1, False, False
     raw = [{
         "statement": "Random noise predicts future returns",
         "mechanism": "placebo only", "scope": "synthetic", "horizon": "1d",
@@ -61,9 +153,25 @@ def _placebo_loop() -> tuple[int, bool]:
             "horizon": "1d",
         },
     }]
-    claims, normalized = normalize("calib-noise", raw, {"nodes": graph["nodes"]})
+    _empty_claims, empty_normalized = normalize(
+        "calib-empty", raw, {"nodes": graph["nodes"]},
+        {"series": [], "catalog_available": False},
+    )
+    admission_guard_ok = (
+        len(empty_normalized) == 1
+        and empty_normalized[0]["reconstructable"] is False
+        and empty_normalized[0]["admitted"] is False
+        and "capabilities_unavailable" in empty_normalized[0]["reconstructable_reason"]
+    )
+    if not admission_guard_ok:
+        return -1, False, False
+
+    claims, normalized = normalize(
+        "calib-noise", raw, {"nodes": graph["nodes"]},
+        {"series": ["noise_signal"], "catalog_available": True},
+    )
     if not normalized[0]["admitted"]:
-        return -1, False
+        return -1, False, admission_guard_ok
 
     with tempfile.TemporaryDirectory(prefix="penrose-calib-") as td:
         root = Path(td)
@@ -72,7 +180,7 @@ def _placebo_loop() -> tuple[int, bool]:
         try:
             manifest = create_manifest(
                 run_id="calib-noise", generation_budget=1, model="deterministic",
-                corpus_snapshot_hash="noise", root=root / "run")
+                corpus_snapshot_hash="noise", root=root / "calib-noise")
             manifest = record_candidates(manifest, raw)
             manifest = register_search(manifest, claims, normalized)
 
@@ -82,7 +190,7 @@ def _placebo_loop() -> tuple[int, bool]:
             allowed, _ = validate_firewall(
                 {"data_provenance": normalized[0]["data_provenance"]}, epoch)
             if not allowed:
-                return -1, False
+                return -1, False, admission_guard_ok
 
             rng = np.random.default_rng(20260622)
             idx = pd.date_range("2024-01-01", periods=240, freq="D")
@@ -101,13 +209,13 @@ def _placebo_loop() -> tuple[int, bool]:
                 search_denominator=manifest["effective_search_denominator"])
             decision = stages.p8_verdict(confirmation_claim, bt, {}, synthetic=False)
             survived = int(decision.verdict == "research-supported")
-            return survived, True
+            return survived, True, admission_guard_ok
         finally:
             p7.LEDGER = old_ledger
 
 
 def main() -> None:
-    survived, loop_ran = _placebo_loop()
+    survived, loop_ran, admission_guard_ok = _placebo_loop()
 
     killed = extract({
         "claim_id": "known-kill", "statement": "noise has a durable pattern",
@@ -128,15 +236,25 @@ def main() -> None:
 
     rows = [
         ("synthesizer placebo: full deterministic loop ran", loop_ran),
+        ("synthesizer admission: empty capabilities admit zero made-up series",
+         admission_guard_ok),
         ("synthesizer placebo: noise confirmation survivors = 0", survived == 0),
         ("concept fidelity: kill cannot claim a surviving supported mechanism", fidelity_ok),
         ("confirmation firewall: reserve-touching provenance is refused", firewall_ok),
     ]
-    for name, ok in rows:
-        print(f"{name}: {'OK' if ok else 'FAIL'}")
     print(f"placebo survivors: {survived}")
-    raise SystemExit(0 if all(ok for _, ok in rows) else 1)
+    controls = _degraded_controls()
+    for name, ok in rows + controls:
+        print(f"{name}: {'OK' if ok else 'FAIL'}")
+    print(f"synthesizer degraded controls: {'OK' if all(ok for _, ok in controls) else 'FAIL'}")
+    raise SystemExit(0 if all(ok for _, ok in rows + controls) else 1)
 
 
 if __name__ == "__main__":
-    main()
+    from penrose.script_guard import run_guarded
+
+    run_guarded(
+        main,
+        label="calibrate synth",
+        hint="Re-run with PENROSE_DEBUG=1 for details.",
+    )

@@ -4,6 +4,7 @@ Spec-gen must not invent gates (EXP-1, over-specification) and must not fall bac
 empty stub (EXP-1b, under-specification). This is the planted eval for 6g: a minimal
 pre-registered cohort-mean claim must clear fidelity and reach a real verdict.
 """
+import hashlib
 import json
 import os
 import tempfile
@@ -11,6 +12,9 @@ import types
 
 import numpy as np
 import pandas as pd
+import pytest
+
+from penrose.pipeline import series_resolution
 
 
 def _claim(statement, *, claim_id="cohort-c1", strategy_class="kalshi_tail_calibration",
@@ -358,7 +362,7 @@ def test_declared_series_pulled_from_claim_text_without_invention(monkeypatch):
 
     fake_catalog = types.SimpleNamespace(available=lambda: ["kx_wx_tailpnl_ny", "kx_wx_tailpnl_hou",
                                                             "unrelated_series"])
-    monkeypatch.setattr(spec_gen, "load_catalog_loader", lambda data_dir: fake_catalog)
+    monkeypatch.setattr(series_resolution, "load_catalog_loader", lambda data_dir: fake_catalog)
     claim = _claim(
         "The pooled mean of kx_wx_tailpnl_ny and kx_wx_tailpnl_hou (declared series) is "
         "greater than zero, one pooled statistic, no additional gates."
@@ -383,7 +387,7 @@ def test_declared_series_scans_source_and_excludes_context_units(monkeypatch):
     ]
     context_series = ["kx_wx_abserr_ny", "kx_wx_abserr_hou"]
     fake_catalog = types.SimpleNamespace(available=lambda: decision_series + context_series)
-    monkeypatch.setattr(spec_gen, "load_catalog_loader", lambda data_dir: fake_catalog)
+    monkeypatch.setattr(series_resolution, "load_catalog_loader", lambda data_dir: fake_catalog)
     source = _source(
         "## Data\n\n"
         f"Pool these series: {' '.join(decision_series)}.\n\n"
@@ -399,7 +403,7 @@ def test_declared_series_excludes_benchmark_comparison_units(monkeypatch):
     from penrose.pipeline import spec_gen
 
     fake_catalog = types.SimpleNamespace(available=lambda: ["decision_tail_pnl", "benchmark_tail_pnl"])
-    monkeypatch.setattr(spec_gen, "load_catalog_loader", lambda data_dir: fake_catalog)
+    monkeypatch.setattr(series_resolution, "load_catalog_loader", lambda data_dir: fake_catalog)
     source = _source(
         "Decision series: decision_tail_pnl.\n\n"
         "Benchmark: benchmark_tail_pnl for comparison."
@@ -414,7 +418,7 @@ def test_declared_series_excludes_new_context_cue_units(monkeypatch):
     from penrose.pipeline import spec_gen
 
     fake_catalog = types.SimpleNamespace(available=lambda: ["decision_tail_pnl", "context_tail_pnl"])
-    monkeypatch.setattr(spec_gen, "load_catalog_loader", lambda data_dir: fake_catalog)
+    monkeypatch.setattr(series_resolution, "load_catalog_loader", lambda data_dir: fake_catalog)
     source = _source(
         "Decision series: decision_tail_pnl.\n\n"
         "We also report context_tail_pnl as reference; it is illustrative."
@@ -429,7 +433,7 @@ def test_declared_series_short_keys_match_only_whole_tokens(monkeypatch):
     from penrose.pipeline import spec_gen
 
     fake_catalog = types.SimpleNamespace(available=lambda: ["rv"])
-    monkeypatch.setattr(spec_gen, "load_catalog_loader", lambda data_dir: fake_catalog)
+    monkeypatch.setattr(series_resolution, "load_catalog_loader", lambda data_dir: fake_catalog)
     claim = _claim("The served sample is live and does not name the short catalog key.")
 
     assert spec_gen._declared_series_from_text(claim) == []
@@ -439,7 +443,7 @@ def test_declared_series_never_invents_uncataloged_names(monkeypatch):
     from penrose.pipeline import spec_gen
 
     fake_catalog = types.SimpleNamespace(available=lambda: ["kx_wx_tailpnl_ny"])
-    monkeypatch.setattr(spec_gen, "load_catalog_loader", lambda data_dir: fake_catalog)
+    monkeypatch.setattr(series_resolution, "load_catalog_loader", lambda data_dir: fake_catalog)
     claim = _claim(
         "The pooled mean of kx_wx_tailpnl_ny and kx_wx_tailpnl_missing is greater than zero."
     )
@@ -453,7 +457,7 @@ def test_declared_series_fail_open_on_catalog_error(monkeypatch):
     def _raise(_data_dir):
         raise RuntimeError("catalog unavailable")
 
-    monkeypatch.setattr(spec_gen, "load_catalog_loader", _raise)
+    monkeypatch.setattr(series_resolution, "load_catalog_loader", _raise)
     claim = _claim("The pooled mean of kx_wx_tailpnl_ny is greater than zero.")
 
     assert spec_gen._declared_series_from_text(claim) == []
@@ -474,7 +478,7 @@ def test_provided_series_spec_uses_source_decision_inputs_only(monkeypatch):
     ]
     context_series = ["kx_wx_abserr_ny", "kx_wx_abserr_hou"]
     fake_catalog = types.SimpleNamespace(available=lambda: decision_series + context_series)
-    monkeypatch.setattr(spec_gen, "load_catalog_loader", lambda data_dir: fake_catalog)
+    monkeypatch.setattr(series_resolution, "load_catalog_loader", lambda data_dir: fake_catalog)
     source = _source(
         "## Data\n\n"
         f"Pool these series: {' '.join(decision_series)}.\n\n"
@@ -678,6 +682,9 @@ def test_planted_eval_cohort_mean_claim_clears_fidelity_and_reaches_real_verdict
     from penrose import concepts, config
     from penrose.pipeline import extract, run as runmod, spec_gen
 
+    if not (config._resolve_data_dir() / "loader.py").is_file():
+        pytest.skip("catalog loader not present")
+
     _patch_run_paths(tmp_path, monkeypatch)
     _patch_fast_robustness(monkeypatch)
     paper = tmp_path / "cohort.md"
@@ -693,7 +700,7 @@ def test_planted_eval_cohort_mean_claim_clears_fidelity_and_reaches_real_verdict
     runmod._REGISTRY_ALIAS_OWNERS.clear()
     runmod._REGISTRY_CANONICAL_OWNERS.clear()
     runmod._REGISTRY_CANONICAL_MODULES.clear()
-    monkeypatch.setattr(spec_gen, "load_catalog_loader", lambda data_dir: fake_catalog)
+    monkeypatch.setattr(series_resolution, "load_catalog_loader", lambda data_dir: fake_catalog)
     monkeypatch.setattr(extract, "classify_claim",
                         lambda claim: {"stage": "P3", "route": "generated-module-testable",
                                        "killed": False, "reason": None, "note": ""})
@@ -736,6 +743,94 @@ def test_planted_eval_cohort_mean_claim_clears_fidelity_and_reaches_real_verdict
     assert rows[0]["metrics"]["provided_series_provenance"] == "unverified_construction"
     assert rows[0]["metrics"]["n_trials"] == 1
     assert rows[0]["metrics"]["n_trades"] == 120
+    assert rows[0]["data_manifest"]["schema_version"] == 1
+    assert isinstance(rows[0]["data_manifest"]["series"], list)
+    assert {item["name"] for item in rows[0]["data_manifest"]["series"]} == {
+        "kx_tail_a", "kx_tail_b",
+    }
+    reproduction = rows[0]["reproduction"]
+    assert reproduction["kind"] == "python_entrypoint"
+    assert reproduction["runtime"] == "python"
+    assert reproduction["entrypoint"] == {"path": "reproduction.py", "callable": "reproduce"}
+    assert reproduction["output"] == {"field": "verdict", "format": "penrose.verdict.v1"}
+
+    # Re-running the identical fixed claim captures byte-identical producer
+    # metadata even though operational run ids/timestamps necessarily differ.
+    first_metadata = json.dumps(
+        {"data_manifest": rows[0]["data_manifest"], "reproduction": reproduction},
+        sort_keys=True, separators=(",", ":"),
+    ).encode()
+    runmod.run_source(
+        paper, use_llm=True, claims_override=[claim],
+        bundle_override=_contract_bundle({"kx_tail_a": net_a, "kx_tail_b": net_b}),
+        force=True,
+    )
+    rerun_rows = [
+        json.loads(line) for line in config.DECISIONS_LOG.read_text().splitlines()
+        if line.strip()
+    ]
+    repeated = [row for row in rerun_rows if row.get("data_manifest")][-1]
+    repeated_metadata = json.dumps(
+        {"data_manifest": repeated["data_manifest"], "reproduction": repeated["reproduction"]},
+        sort_keys=True, separators=(",", ":"),
+    ).encode()
+    assert repeated_metadata == first_metadata
+
+    pytest.importorskip("cryptography")
+    import importlib.util
+    import shutil
+    from pathlib import Path
+    from penrose.commons_verify import verify_bundle
+    from penrose.corpus_publish import publish_bundle
+    from penrose.publisher_keys import generate_publisher_keypair
+
+    private, public = generate_publisher_keypair()
+    public_path = tmp_path / "publisher.pem"
+    public_path.write_text(public, encoding="ascii")
+    published = publish_bundle(
+        repeated["decision_id"], decisions_path=config.DECISIONS_LOG,
+        output_root=tmp_path / "published", private_key_pem=private,
+        trusted_public_key_path=public_path,
+    )
+    bundle_path = Path(published["bundle"])
+
+    replayed = []
+    def in_process_w10(module_path, inputs, command):
+        module_spec = importlib.util.spec_from_file_location("producer_reproduction", module_path)
+        adapter = importlib.util.module_from_spec(module_spec)
+        module_spec.loader.exec_module(adapter)
+        documents = {name: json.loads(path.read_text()) for name, path in inputs.items()}
+        first_result = adapter.reproduce(documents, command["parameters"])
+        second_result = adapter.reproduce(documents, command["parameters"])
+        first = first_result["verdict"]
+        second = second_result["verdict"]
+        assert first == second
+        replayed.extend([first, second])
+        names = sorted(inputs)
+        return {
+            "ok": True,
+            "verdict": first,
+            "_series_accesses": first_result["series_access"],
+            "_consumed_series": sorted({
+                row["resolved_key"] for row in first_result["series_access"]
+            }),
+            "_mounted_inputs": names,
+            "_mounted_input_hashes": {
+                name: hashlib.sha256(path.read_bytes()).hexdigest()
+                for name, path in inputs.items()
+            },
+        }
+
+    verified = verify_bundle(
+        bundle_path, expected_public_key_path=public_path, sandbox_runner=in_process_w10,
+    )
+    assert verified["status"] == "PASS", verified
+    assert replayed == [repeated["verdict"], repeated["verdict"]]
+
+    missing = tmp_path / "missing-artifact"
+    shutil.copytree(bundle_path, missing)
+    next((missing / "inputs").iterdir()).unlink()
+    assert verify_bundle(missing, sandbox_runner=in_process_w10)["status"] == "FAIL"
     ledger = pd.read_csv(tmp_path / "backtest_ledger.tsv", sep="\t")
     assert int(ledger.iloc[0]["search_denominator"]) == 1
     assert ledger.iloc[0]["generation_source"] == "provided_series_statistic"
@@ -778,7 +873,7 @@ def test_exp1b_source_only_provided_type_is_threaded_through_verdict(tmp_path, m
     runmod._REGISTRY_ALIAS_OWNERS.clear()
     runmod._REGISTRY_CANONICAL_OWNERS.clear()
     runmod._REGISTRY_CANONICAL_MODULES.clear()
-    monkeypatch.setattr(spec_gen, "load_catalog_loader", lambda data_dir: fake_catalog)
+    monkeypatch.setattr(series_resolution, "load_catalog_loader", lambda data_dir: fake_catalog)
     monkeypatch.setattr(extract, "classify_claim",
                         lambda claim: {"stage": "P3", "route": "generated-module-testable",
                                        "killed": False, "reason": None, "note": ""})
@@ -852,7 +947,7 @@ def test_source_only_provided_without_preregistration_keeps_normal_deflation(tmp
     runmod._REGISTRY_ALIAS_OWNERS.clear()
     runmod._REGISTRY_CANONICAL_OWNERS.clear()
     runmod._REGISTRY_CANONICAL_MODULES.clear()
-    monkeypatch.setattr(spec_gen, "load_catalog_loader", lambda data_dir: fake_catalog)
+    monkeypatch.setattr(series_resolution, "load_catalog_loader", lambda data_dir: fake_catalog)
     monkeypatch.setattr(extract, "classify_claim",
                         lambda claim: {"stage": "P3", "route": "generated-module-testable",
                                        "killed": False, "reason": None, "note": ""})
@@ -900,7 +995,7 @@ def test_provided_series_missing_declared_input_routes_to_needs_data(tmp_path, m
     runmod._REGISTRY_ALIAS_OWNERS.clear()
     runmod._REGISTRY_CANONICAL_OWNERS.clear()
     runmod._REGISTRY_CANONICAL_MODULES.clear()
-    monkeypatch.setattr(spec_gen, "load_catalog_loader", lambda data_dir: fake_catalog)
+    monkeypatch.setattr(series_resolution, "load_catalog_loader", lambda data_dir: fake_catalog)
     monkeypatch.setattr(extract, "classify_claim",
                         lambda claim: {"stage": "P3", "route": "generated-module-testable",
                                        "killed": False, "reason": None, "note": ""})
@@ -919,7 +1014,8 @@ def test_provided_series_missing_declared_input_routes_to_needs_data(tmp_path, m
     )
 
     assert out["decisions"] == [{
-        "claim_id": "cohort-missing", "verdict": "needs_data", "kill_reason": None,
+        "claim_id": "cohort-missing", "verdict": "needs_data",
+        "execution_evidence": "modeled", "kill_reason": None,
     }]
     rows = [json.loads(line) for line in config.DECISIONS_LOG.read_text().splitlines() if line.strip()]
     assert rows[0]["verdict"] == "needs_data"
@@ -965,5 +1061,6 @@ def test_non_provided_claim_still_uses_normal_auto_impl_path(tmp_path, monkeypat
 
     assert calls == [("trading_strategy", "momentum-c1")]
     assert out["decisions"] == [{
-        "claim_id": "momentum-c1", "verdict": "pending_module", "kill_reason": None,
+        "claim_id": "momentum-c1", "verdict": "pending_module",
+        "execution_evidence": "modeled", "kill_reason": None,
     }]

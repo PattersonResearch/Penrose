@@ -196,3 +196,107 @@ def test_trace_read_jsonl_fails_open_on_oserror_mc1(tmp_path):
         assert read_jsonl(p) == []
     finally:
         os.chmod(p, 0o600)
+
+
+def test_no_verdict_queue_structurally_excludes_terminal_verdicts():
+    from penrose.triage import diagnose_no_verdict_queue
+
+    queue = diagnose_no_verdict_queue([
+        {"claim_id": "killed", "verdict": "kill", "rationale": "failed gate"},
+        {"claim_id": "underpowered", "verdict": "underpowered", "rationale": "too small"},
+        {"claim_id": "blocked", "verdict": "needs_implementer", "rationale": "no executor"},
+    ])
+
+    assert [item["claim_id"] for item in queue] == ["blocked"]
+    assert all(item["verdict"] not in {"kill", "underpowered"} for item in queue)
+
+
+def test_no_verdict_cause_codes_are_deterministic_machine_routing_keys():
+    from penrose.triage import diagnose_no_verdict_queue
+
+    queue = diagnose_no_verdict_queue([
+        {"claim_id": "implementer", "verdict": "needs_implementer"},
+        {"claim_id": "data", "verdict": "needs_data", "metrics": {"missing_series": ["fred.cpi"]}},
+        {"claim_id": "contract", "verdict": "needs_review", "rationale": "incomplete spec contract"},
+        {"claim_id": "kind", "verdict": "needs_kind_review", "rationale": "ambiguous kind"},
+        {"claim_id": "engine", "verdict": "engine_error", "rationale": "engine_error: ValueError: bad"},
+        {"claim_id": "other", "verdict": "pending_module", "rationale": "awaiting module"},
+    ])
+
+    assert {item["claim_id"]: item["cause_code"] for item in queue} == {
+        "implementer": "implementer_absent",
+        "data": "missing_series:fred.cpi",
+        "contract": "incomplete_contract",
+        "kind": "kind_ambiguous",
+        "engine": "engine_error:ValueError",
+        "other": "other:pending_module",
+    }
+
+
+def test_no_verdict_clustering_and_ranking_are_stable():
+    from penrose.triage import cluster_by_cause, unblock_roadmap
+
+    items = [
+        {"claim_id": "b", "cause_code": "other:z"},
+        {"claim_id": "a", "cause_code": "other:a"},
+        {"claim_id": "c", "cause_code": "other:z"},
+        {"claim_id": "d", "cause_code": "other:a"},
+    ]
+
+    clusters = cluster_by_cause(list(reversed(items)))
+    assert [cluster["cause_code"] for cluster in clusters] == ["other:a", "other:z"]
+    assert [cluster["claim_ids"] for cluster in clusters] == [["a", "d"], ["b", "c"]]
+    assert [cluster["cause_code"] for cluster in unblock_roadmap(clusters)] == ["other:a", "other:z"]
+
+
+def test_narration_cannot_change_clusters_or_roadmap(monkeypatch):
+    import json
+    from penrose.triage import cluster_by_cause, narrate_cluster, unblock_roadmap
+
+    items = [{"claim_id": "c1", "cause_code": "implementer_absent"}]
+    clusters_before = cluster_by_cause(items)
+    roadmap_before = unblock_roadmap(clusters_before)
+    before = json.dumps({"clusters": clusters_before, "roadmap": roadmap_before}, sort_keys=True)
+
+    assert narrate_cluster(clusters_before[0], use_llm=False) == ""
+    monkeypatch.setenv("PENROSE_LLM_API_KEY", "test-key")
+
+    class Provider:
+        def complete(self, *args, **kwargs):
+            return {"choices": [{"message": {"content": "advisory only"}}]}
+
+    assert narrate_cluster(clusters_before[0], use_llm=True, provider=Provider()) == "advisory only"
+    after = json.dumps({"clusters": clusters_before, "roadmap": unblock_roadmap(clusters_before)},
+                       sort_keys=True)
+    assert after == before
+
+
+def test_missing_series_requests_group_by_same_identity():
+    from penrose.triage import cluster_by_cause, diagnose_no_verdict_queue
+
+    items = diagnose_no_verdict_queue([
+        {"claim_id": "c2", "verdict": "needs_data", "metrics": {"missing_series": ["fred.cpi"]}},
+        {"claim_id": "c1", "verdict": "needs_data", "metrics": {"missing_series": ["fred.cpi"]}},
+    ])
+    clusters = cluster_by_cause(items)
+
+    assert len(clusters) == 1
+    assert clusters[0]["cause_code"] == "missing_series:fred.cpi"
+    assert clusters[0]["count"] == 2
+    assert clusters[0]["claim_ids"] == ["c1", "c2"]
+
+
+def test_no_verdict_queue_missing_log_is_graceful_and_read_only(tmp_path, monkeypatch, capsys):
+    from penrose import cli, config
+    from penrose.triage import diagnose_no_verdict_queue
+
+    decisions = tmp_path / "decisions.jsonl"
+    monkeypatch.setattr(config, "DECISIONS_LOG", decisions)
+    assert diagnose_no_verdict_queue() == []
+    assert not decisions.exists()
+
+    assert cli.main(["triage"]) == 0
+    out = capsys.readouterr().out
+    assert "No no-verdict decisions found yet" in out
+    assert "Traceback" not in out
+    assert not decisions.exists()

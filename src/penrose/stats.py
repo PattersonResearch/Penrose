@@ -50,9 +50,16 @@ def sharpe(net: np.ndarray, bars_per_year: float) -> float:
     return net.mean() / net.std(ddof=1) * math.sqrt(bars_per_year)
 
 
-def probabilistic_sharpe(net: np.ndarray, sr_benchmark: float = 0.0) -> float:
-    n = len(net)
-    if n < 20 or net.std() == 0:
+def probabilistic_sharpe(net: np.ndarray, sr_benchmark: float = 0.0,
+                         n_effective: float | None = None) -> float:
+    """Probability that the full-sample Sharpe exceeds ``sr_benchmark``.
+
+    ``n_effective`` changes only the sampling uncertainty.  The point estimate,
+    skew and kurtosis remain those of the complete observed return path.
+    """
+    raw_n = len(net)
+    n = float(raw_n if n_effective is None else n_effective)
+    if raw_n < 20 or n < 20 or not math.isfinite(n) or net.std() == 0:
         return float("nan")
     sr = net.mean() / net.std(ddof=1)
     s = pd.Series(net)
@@ -61,14 +68,15 @@ def probabilistic_sharpe(net: np.ndarray, sr_benchmark: float = 0.0) -> float:
     return float(norm.cdf((sr - sr_benchmark) * math.sqrt(n - 1) / denom))
 
 
-def deflated_sharpe(net: np.ndarray, n_trials: int, sr_variance: float) -> float:
+def deflated_sharpe(net: np.ndarray, n_trials: int, sr_variance: float,
+                    n_effective: float | None = None) -> float:
     """Deflated Sharpe Ratio — the multiple-testing correction."""
     if n_trials < 2 or sr_variance <= 0:
-        return probabilistic_sharpe(net)
+        return probabilistic_sharpe(net, n_effective=n_effective)
     e1 = norm.ppf(1 - 1.0 / n_trials)
     e2 = norm.ppf(1 - 1.0 / (n_trials * math.e))
     sr_star = math.sqrt(sr_variance) * ((1 - EULER) * e1 + EULER * e2)
-    return probabilistic_sharpe(net, sr_benchmark=sr_star)
+    return probabilistic_sharpe(net, sr_benchmark=sr_star, n_effective=n_effective)
 
 
 def pm_fee_frac(p, fee_rate: float, C: float = 1.0):

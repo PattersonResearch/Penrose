@@ -9,6 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT))
 
+import conftest
 from penrose.brain import Claim
 from penrose import config
 from penrose.data.contract import DataBundle
@@ -549,8 +550,8 @@ def test_run_cohort_ignores_stale_claim_denominator(tmp_path):
 
 def test_run_source_cleans_abandoned_paper_cohort_before_later_same_family_run(tmp_path, monkeypatch):
     old_ledger = p7.LEDGER
-    p7.LEDGER = tmp_path / "ledger.tsv"
-    _isolate_run_outputs(tmp_path, monkeypatch)
+    conftest.apply_isolated_outputs(monkeypatch, tmp_path)
+    monkeypatch.setattr(runmod.config, "MODULES", tmp_path / "modules")
     _install_registry(monkeypatch, _AbortModule())
     paper = tmp_path / "run-a.txt"
     paper.write_text("BTC cohort cleanup test")
@@ -602,6 +603,36 @@ def test_scored_prior_paper_strategy_still_counts_for_later_same_family_run(tmp_
         bt["n_trials"] - int(bt["regime"].get("n_partitions", 0))
         == config.DEFLATION_PRIOR["external_min_trials"]
     )
+
+
+def test_cleanup_uses_claim_provenance_not_typed_generation_label(tmp_path):
+    old = p7.LEDGER
+    p7.LEDGER = tmp_path / "ledger.tsv"
+    external = _claim("external-formula")
+    generated = _claim("generated-formula")
+    generated.source_type = "generated_hypothesis"
+    confirmation = _claim("confirmation-predictive")
+    confirmation.source_type = "confirmation"
+    ready = [
+        {"claim": external, "module": _Module(), "spec": {"claim_type": "formulaic_signal"}},
+        {"claim": generated, "module": _Module(), "spec": {"claim_type": "formulaic_signal"}},
+        {"claim": confirmation, "module": _Module(), "spec": {"claim_type": "predictive_regression"}},
+    ]
+    try:
+        runmod._register_run_cohorts(ready, "mixed-origin")
+        assert set(p7._canonicalize_ledger()["strategy"]) == {
+            "external-formula", "generated-formula", "confirmation-predictive"
+        }
+
+        runmod._cleanup_run_cohorts(ready)
+        remaining = p7._canonicalize_ledger()
+    finally:
+        p7.LEDGER = old
+
+    assert set(remaining["strategy"]) == {
+        "generated-formula", "confirmation-predictive"
+    }
+    assert remaining["per_trade_sharpe"].isna().all()
 
 
 def test_deflation_prior_floor_applies_for_paper_source(tmp_path):
@@ -725,19 +756,6 @@ def _install_registry(monkeypatch, module) -> None:
     monkeypatch.setattr(runmod, "REGISTRY", {"unit-deflation": module})
     monkeypatch.setattr(runmod, "_REGISTRY_ALIAS_OWNERS", {})
     monkeypatch.setattr(runmod, "_REGISTRY_CANONICAL_OWNERS", {})
-
-
-def _isolate_run_outputs(tmp_path, monkeypatch) -> None:
-    monkeypatch.setattr(runmod.config, "ARCHIVES", tmp_path / "archives")
-    monkeypatch.setattr(runmod.config, "PROCESSED_PAPERS", tmp_path / "processed.json")
-    monkeypatch.setattr(runmod.config, "REVIEW_QUEUE", tmp_path / "review_queue.jsonl")
-    monkeypatch.setattr(runmod.config, "DATA_REQUESTS", tmp_path / "data_requests.jsonl")
-    monkeypatch.setattr(runmod.config, "DECISIONS_LOG", tmp_path / "decisions.jsonl")
-    monkeypatch.setattr(runmod.config, "ANALYSIS_INDEX", tmp_path / "analysis.jsonl")
-    monkeypatch.setattr(runmod.config, "REPORTS", tmp_path / "reports")
-    monkeypatch.setattr(runmod.config, "LIVE_JSON", tmp_path / "live.json")
-    monkeypatch.setattr(runmod.config, "PROGRESS_JSON", tmp_path / "progress.json")
-    monkeypatch.setattr(runmod.config, "MODULES", tmp_path / "modules")
 
 
 def test_declared_grid_size_deflation_floor(tmp_path):

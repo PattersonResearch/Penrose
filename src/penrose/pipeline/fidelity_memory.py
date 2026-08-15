@@ -23,12 +23,90 @@ CLAIM_TYPES = frozenset({
     "provided_series_statistic",
     "predictive_regression",
     "factor_spanning",
+    "relative_sharpe",
     "cross_sectional_sort",
     "event_study",
     "forecast_skill",
     "formulaic_signal",
+    "frozen_portfolio",
+    "cross_sectional_alpha",
+    "relationship_signal",
 })
 DEFAULT_CLAIM_TYPE = "trading_strategy"
+
+STRATEGY_CLAIM_TYPES = frozenset({
+    "trading_strategy",
+    "event_market_strategy",
+    "formulaic_signal",
+    "frozen_portfolio",
+    "cross_sectional_sort",
+    "relative_sharpe",
+    "cross_sectional_alpha",
+})
+RELATIONSHIP_CLAIM_TYPES = frozenset({
+    "predictive_regression",
+    "structural_proposition",
+    "event_study",
+    "forecast_skill",
+    "factor_spanning",
+    "provided_series_statistic",
+    "descriptive_statistical",
+    "relationship_signal",
+})
+CLAIM_KINDS = frozenset({"strategy", "relationship", "needs_kind_review"})
+
+
+def operator_claim_type_declaration(claim) -> dict | None:
+    """Return a normalized operator claim-type declaration, when supplied.
+
+    Structured submissions already carry operator provenance, so using the
+    ``data_provenance.claim_type`` hint keeps the Claim schema and all legacy
+    strategy artifacts unchanged.  Invalid declarations remain visible here so
+    routing can hold them for review instead of silently falling back to the
+    keyword classifier.
+    """
+    provenance = getattr(claim, "data_provenance", None)
+    if not isinstance(provenance, dict) or "claim_type" not in provenance:
+        return None
+    raw = provenance.get("claim_type")
+    declared = raw.strip() if isinstance(raw, str) else ""
+    valid = declared in CLAIM_TYPES
+    return {
+        "claim_type": declared,
+        "valid": valid,
+        "expected_kind": expected_kind_for_claim_type(declared) if valid else "needs_kind_review",
+    }
+
+
+def operator_claim_type_routing(claim) -> dict | None:
+    """Hold an invalid or coarse-kind-conflicting operator declaration."""
+    declaration = operator_claim_type_declaration(claim)
+    if declaration is None:
+        return None
+    claim_kind = str(getattr(claim, "claim_kind", "strategy") or "strategy")
+    claim_type = declaration["claim_type"]
+    expected_kind = declaration["expected_kind"]
+    if not declaration["valid"]:
+        return {
+            "reason": (
+                "operator-declared data_provenance.claim_type is unsupported: "
+                f"{claim_type or '<empty>'}"
+            ),
+            "claim_kind": claim_kind,
+            "claim_type": claim_type,
+            "expected_kind": "needs_kind_review",
+        }
+    if claim_kind != expected_kind:
+        return {
+            "reason": (
+                f"claim_kind={claim_kind!r} conflicts with operator-declared "
+                f"claim_type={claim_type!r} (expected kind {expected_kind!r})"
+            ),
+            "claim_kind": claim_kind,
+            "claim_type": claim_type,
+            "expected_kind": expected_kind,
+        }
+    return None
 
 # 6g: "test the statistic of a provided/pre-computed series" is a FIRST-CLASS claim type,
 # distinct from (and checked before) descriptive_statistical/trading_strategy. It fires on
@@ -232,6 +310,19 @@ _FACTOR_SPANNING_BENCHMARK_PATTERNS = [
     r"\bmkt[- ]rf\b|\bsmb\b|\bhml\b|\brmw\b|\bcma\b",
 ]
 
+_RELATIVE_SHARPE_METRIC_PATTERNS = [
+    r"\bsharpe(?:\s+ratio)?\b",
+    r"\brisk[- ]adjusted\s+(?:return|returns|performance|basis)\b",
+]
+_RELATIVE_SHARPE_COMPARISON_PATTERNS = [
+    r"\bhigher\b.{0,40}\bsharpe(?:\s+ratio)?\b.{0,40}\bthan\b",
+    r"\bhigher\b.{0,20}\brisk[- ]adjusted\s+(?:return|returns|performance)\b.{0,40}\bthan\b",
+    r"\bsharpe(?:\s+ratio)?\b.{0,40}\b(?:exceeds|higher\s+than|greater\s+than)\b",
+    r"\b(?:outperforms?|beats?)\b.{0,100}\b(?:benchmark|buy[- ]and[- ]hold)\b",
+    r"\b(?:versus|vs\.?|compared\s+(?:with|to)|relative\s+to)\b.{0,80}"
+    r"\b(?:benchmark|buy[- ]and[- ]hold)\b",
+]
+
 _CROSS_SECTIONAL_SORT_SORT_PATTERNS = [
     r"\bsort(?:ed|s|ing)?\s+(?:stocks?|assets?|firms?|entities|securities|the\s+cross[- ]section)?\s*(?:by|on)\b",
     r"\bportfolio(?:s)?\s+sort(?:ed|s)?\s+(?:by|on)\b",
@@ -428,6 +519,17 @@ def _has_structural_factor_spanning_signature(text: str) -> bool:
     return True
 
 
+def _has_structural_relative_sharpe_signature(text: str) -> bool:
+    # High-precision route: require both explicit risk-adjusted performance and
+    # an explicit candidate-vs-benchmark comparison. Generic "outperforms" prose
+    # stays on the ordinary trading-strategy path.
+    if not any(re.search(pat, text) for pat in _RELATIVE_SHARPE_METRIC_PATTERNS):
+        return False
+    if not any(re.search(pat, text) for pat in _RELATIVE_SHARPE_COMPARISON_PATTERNS):
+        return False
+    return True
+
+
 def _has_structural_cross_sectional_sort_signature(text: str) -> bool:
     # Structural signature: a named characteristic, a sort/rank operation, and a
     # top-minus-bottom spread. Long-short strategy prose without the sort-a-
@@ -451,11 +553,18 @@ def _has_structural_cross_sectional_sort_signature(text: str) -> bool:
 def classify_claim_type(claim, source=None) -> str:
     """Return a deterministic claim type, failing open to trading_strategy.
 
+    A valid operator declaration in ``data_provenance.claim_type`` is the
+    authoritative input to this otherwise heuristic classifier.  Coarse-kind
+    consistency is enforced separately by :func:`operator_claim_type_routing`.
+
     Classification is keyword/regex-based over the ENGLISH claim text. Non-English
     claims, or unusual phrasings that match no cue, fall through to the
     `trading_strategy` default — the conservative fail-open (the claim is tested as
     a strategy rather than mis-specialized), never a crash.
     """
+    declaration = operator_claim_type_declaration(claim)
+    if declaration is not None and declaration["valid"]:
+        return declaration["claim_type"]
     try:
         claim_text = " ".join([
             getattr(claim, "statement", "") or "",
@@ -481,6 +590,9 @@ def classify_claim_type(claim, source=None) -> str:
     ):
         return "event_market_strategy"
 
+    if _has_structural_relative_sharpe_signature(claim_text):
+        return "relative_sharpe"
+
     if _has_structural_event_study_signature(claim_text):
         return "event_study"
 
@@ -502,6 +614,9 @@ def classify_claim_type(claim, source=None) -> str:
 
     if _has_formulaic_signal_signature(claim_text):
         return "formulaic_signal"
+
+    if "worldquant" in claim_text or "formulaic alpha" in claim_text or "101 alpha" in claim_text:
+        return "cross_sectional_alpha"
 
     # Checked FIRST and independently of the descriptive/trading tally, but only for
     # explicit provided-series declarations. Ambiguous pooled/cohort/one-sample prose is
@@ -548,6 +663,78 @@ def classify_claim_type(claim, source=None) -> str:
     if structural:
         return "structural_proposition"
     return DEFAULT_CLAIM_TYPE
+
+
+def confident_strategy_signature(claim, source=None) -> bool:
+    """Return whether classification positively matched a strategy construction.
+
+    ``trading_strategy`` is both a real matched type and the classifier's terminal
+    fail-open default.  Callers that need evidence of a coarse-kind conflict must not
+    treat those two cases as equivalent.  Specialized strategy types can only be
+    returned by a positive structural match; the generic trading type is confident
+    only when the same trading-pattern tally used by :func:`classify_claim_type`
+    actually matched claim text.
+    """
+    try:
+        claim_type = classify_claim_type(claim, source)
+        if claim_type not in STRATEGY_CLAIM_TYPES:
+            return False
+        if claim_type != DEFAULT_CLAIM_TYPE:
+            return True
+        claim_text = " ".join([
+            getattr(claim, "statement", "") or "",
+            getattr(claim, "mechanism", "") or "",
+            getattr(claim, "claimed_metric_quote", "") or "",
+            getattr(claim, "source_span", "") or "",
+        ]).lower()
+        return any(re.search(pat, claim_text) for pat in _TRADING_PATTERNS)
+    except (AttributeError, TypeError, re.error):
+        # routing evidence fails closed to "no conflict" on a malformed claim (non-string
+        # fields, bad join/search); classify_claim_type already fails closed internally.
+        return False
+
+
+def expected_kind_for_claim_type(claim_type: str) -> str:
+    """Map a fine-grained deterministic claim type to its coarse claim kind."""
+    if claim_type in STRATEGY_CLAIM_TYPES:
+        return "strategy"
+    if claim_type in RELATIONSHIP_CLAIM_TYPES:
+        return "relationship"
+    return "needs_kind_review"
+
+
+def validate_claim_kind(claim, source=None) -> dict:
+    """Compare the extractor's coarse kind with the deterministic classifier."""
+    extractor_kind = getattr(claim, "claim_kind", "needs_kind_review")
+    claim_type = classify_claim_type(claim, source)
+    classifier_kind = expected_kind_for_claim_type(claim_type)
+    # The terminal trading_strategy value is not positive strategy evidence.  Preserve
+    # an extractor-declared relationship so spec_gen can resolve its fine-grained type
+    # through the closed statistical allowlist.  A positive trading signature still
+    # disagrees and fails closed exactly as before.
+    if (
+        extractor_kind == "relationship"
+        and claim_type == DEFAULT_CLAIM_TYPE
+        and not confident_strategy_signature(claim, source)
+    ):
+        classifier_kind = "relationship"
+    return {
+        "extractor_kind": extractor_kind,
+        "claim_type": claim_type,
+        "classifier_kind": classifier_kind,
+        "agrees": (
+            extractor_kind == classifier_kind
+            or extractor_kind == "needs_kind_review"
+        ),
+    }
+
+
+def reconcile_kind(validation: dict) -> str:
+    """Resolve a kind validation, failing closed whenever the two classifiers disagree."""
+    extractor_kind = validation.get("extractor_kind")
+    if validation.get("agrees") and extractor_kind in CLAIM_KINDS:
+        return extractor_kind
+    return "needs_kind_review"
 
 
 def _now() -> str:

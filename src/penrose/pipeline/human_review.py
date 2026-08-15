@@ -121,6 +121,44 @@ def _factor_binding_action(detail: dict) -> str:
     )
 
 
+def _relative_sharpe_binding_action(detail: dict) -> str:
+    candidate = _series_name(detail.get("candidate"))
+    benchmark = _series_name(detail.get("benchmark"))
+    return (
+        f"Confirm candidate={candidate} and benchmark={benchmark} as the two declared return "
+        "series, or supply the correct catalog series, then re-run."
+    )
+
+
+_FROZEN_PORTFOLIO_FIELD_ORDER = (
+    "schema_version", "claim_type", "strategy_class", "strategy_family",
+    "legs", "combination", "missing_instrument", "rebalance",
+    "risk_scaling", "data_convention", "costs", "calendar", "data_cutoff",
+    "benchmark_metric", "risk_free_leg", "selection_lineage", "search",
+    "frozen_spec_hash",
+)
+
+
+def _frozen_portfolio_repair_action(detail: dict) -> str:
+    confirmed = detail.get("confirmed") if isinstance(detail, dict) else {}
+    confirmed = confirmed if isinstance(confirmed, dict) else {}
+    missing = [field for field in _FROZEN_PORTFOLIO_FIELD_ORDER if not confirmed.get(field)]
+    repairs = [f"- Declare `{field}` exactly." for field in missing]
+    reason = _clean_text(detail.get("reason"), fallback="")
+    hints = {
+        "spec_hash_mismatch": "Recompute `frozen_spec_hash` from the exact declaration; do not edit it manually.",
+        "execution_contract_absent": "Declare `data_provenance.execution` with the exact venue, instrument, and order mode.",
+        "execution_contract_mismatch": "Make `data_provenance.execution` exactly match `costs.execution`.",
+        "benchmark_tolerance_out_of_range": "Use a non-negative `benchmark_metric.tolerance` no greater than the reviewed cap.",
+    }
+    hint = hints.get(reason)
+    if hint:
+        repairs.append(f"- {hint}")
+    if not repairs:
+        repairs.append("- Correct the declared semantic field identified above, then re-run.")
+    return _clean_text("Repair the following declaration fields:\n" + "\n".join(repairs), limit=500)
+
+
 def _panel_name(value) -> str:
     if isinstance(value, dict):
         return str(
@@ -141,6 +179,18 @@ def human_review_explanation(kind: str, detail: dict | None = None) -> dict:
     """
     detail = detail or {}
     try:
+        if kind == "needs_implementer":
+            return {
+                "what": "Auto-implementation requires a capable model before this claim can be tested.",
+                "why": (
+                    "No configured backend produced a module that passed every implementation gate. "
+                    "GLM-class models are known-insufficient for this role."
+                ),
+                "action": (
+                    "Set PENROSE_MODULE_IMPLEMENTER=provider:model:effort "
+                    "(optionally followed by fallback backends), then re-run."
+                ),
+            }
         if kind == "predictive_regression_binding_uncertain":
             return {
                 "what": (
@@ -179,6 +229,29 @@ def human_review_explanation(kind: str, detail: dict | None = None) -> dict:
                     f"`{benchmarks}`."
                 ),
                 "action": _factor_binding_action(detail),
+            }
+        if kind == "relative_sharpe_binding_uncertain":
+            return {
+                "what": (
+                    "Routed to human review - I could not confirm both declared return-series "
+                    "bindings for this relative-Sharpe claim."
+                ),
+                "why": " ".join([
+                    _binding_role_sentence("candidate", detail),
+                    _binding_role_sentence("benchmark", detail),
+                ]),
+                "action": _relative_sharpe_binding_action(detail),
+            }
+        if kind == "frozen_portfolio_semantic_incomplete":
+            reason = _clean_text(detail.get("reason"), fallback="semantic completeness requires review")
+            error = _clean_text(detail.get("error"), fallback="the declaration could not be verified")
+            return {
+                "what": (
+                    "The frozen_portfolio declaration is semantically incomplete -- Gate 0 requires "
+                    "every return-affecting field to be exactly declared; nothing is ever defaulted."
+                ),
+                "why": _clean_text(f"{reason}: {error}"),
+                "action": _frozen_portfolio_repair_action(detail),
             }
         if kind == "cross_sectional_sort_binding_uncertain":
             panel_inputs = detail.get("panel_inputs") or {}

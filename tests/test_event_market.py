@@ -465,7 +465,17 @@ def test_event_market_strategy_routing_reaches_deterministic_builder(tmp_path, m
 
     assert calls == [("event_market_strategy", "em-route")]
     assert out["decisions"][0]["claim_id"] == "em-route"
-    assert out["decisions"][0]["verdict"] in {"kill", "underpowered", "watch", "research-supported", "needs_review"}
+    # Event-market tables currently sit outside the series-only publish schema.
+    # The scientific P8 routing state still stands while reproduction is only
+    # marked unavailable; publishing remains fail-closed.
+    assert out["decisions"][0]["verdict"] == "needs_review"
+    decision_row = json.loads(config.DECISIONS_LOG.read_text().splitlines()[-1])
+    assert decision_row["reproducibility"] == {
+        "status": "unavailable",
+        "reason": "series_access_not_captured",
+    }
+    assert "data_manifest" not in decision_row
+    assert "reproduction" not in decision_row
 
 
 def test_event_market_fidelity_structural_override_for_declared_normal_model(tmp_path, monkeypatch):

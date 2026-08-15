@@ -3,17 +3,19 @@ gets back. Contract design: explicit `unavailable` rather
 than silent nulls; provenance per series; point-in-time semantics.
 
 v1 has no separate service yet, so the client in client.py implements the
-contract directly against live venues, and falls back to a clearly-tagged
-synthetic generator when live history is too shallow (authorized: build the
-pipeline now, fix data fidelity later).
+contract directly against live venues. Synthetic catalog substitutions are
+explicitly opt-in for calibration/dev paths; otherwise missing catalog series are
+represented as Unavailable and route the claim to needs_data.
 """
 from __future__ import annotations
 
 import logging
 import re
 import sys
+from collections.abc import ItemsView, ValuesView
 from dataclasses import dataclass, field
 from importlib import import_module
+from pathlib import Path
 from typing import Optional
 
 import pandas as pd
@@ -44,6 +46,8 @@ def _norm_key(name: str) -> str:
 
 def load_catalog_loader(data_dir):
     """Import <data_dir>/loader.py without leaving data_dir on sys.path."""
+    if not (Path(data_dir) / "loader.py").is_file():
+        raise ModuleNotFoundError(f"no catalog loader at {Path(data_dir) / 'loader.py'}")
     dd = str(data_dir)
     sentinel = object()
     prior_loader = sys.modules.get("loader", sentinel)
@@ -87,12 +91,61 @@ class Unavailable:
     available: bool = False
 
 
+class _TrackingItemsView(ItemsView):
+    def __iter__(self):
+        for key in self._mapping:
+            yield key, self._mapping[key]
+
+
+class _TrackingValuesView(ValuesView):
+    def __iter__(self):
+        for key in self._mapping:
+            yield self._mapping[key]
+
+
+class _TrackingSeriesMapping(dict):
+    """Dict-compatible series container that tracks successful value reads only."""
+
+    def __init__(self, values: dict, owner) -> None:
+        super().__init__(values)
+        self.owner = owner
+
+    def __getitem__(self, key):
+        value = dict.__getitem__(self, key)
+        self.owner._note_access(key, requested_name=key)
+        return value
+
+    def get(self, key, default=None):
+        if dict.__contains__(self, key):
+            return self[key]
+        return default
+
+    def items(self):
+        return _TrackingItemsView(self)
+
+    def values(self):
+        return _TrackingValuesView(self)
+
+
 @dataclass
 class DataBundle:
     """Everything one module run needs, each piece carrying its provenance."""
     series: dict = field(default_factory=dict)        # name -> Series | Unavailable
     requested_window: tuple = ("", "")
     fallback_substitutions: list[str] = field(default_factory=list)
+    data_access_mode: str = "development"
+    reserve_manifest_hash: str = ""
+
+    def __setattr__(self, name, value) -> None:
+        if name == "series" and isinstance(value, dict):
+            if not isinstance(value, _TrackingSeriesMapping) or value.owner is not self:
+                if isinstance(value, _TrackingSeriesMapping):
+                    value = {
+                        key: dict.__getitem__(value, key)
+                        for key in dict.__iter__(value)
+                    }
+                value = _TrackingSeriesMapping(value, self)
+        object.__setattr__(self, name, value)
 
     def get(self, name: str):
         """Resolve a series by name, tolerating naming drift from auto-generated modules.
@@ -100,9 +153,11 @@ class DataBundle:
         drops '_usd'/'close'/'daily' filler, collapses separators) so a module asking for
         'price.eth_usd_spot_daily' still finds 'eth_spot_daily' instead of a false blocker.
         Never fuzzy-matches across distinct entities — only exact normalized-key hits."""
-        s = self.series.get(name)
+        # DataBundle owns alias resolution, so bypass the mapping hook and emit one
+        # honest requested-to-canonical record rather than an extra alias-target read.
+        s = dict.get(self.series, name)
         if s is not None:
-            self._note_access(name)
+            self._note_access(name, requested_name=name)
             return s
         if not name:
             return None
@@ -129,33 +184,47 @@ class DataBundle:
         hit = _unique_alias_hit(target, self._norm_index, keys)
         if hit:
             LOG.info("resolved data series alias %r -> %r", name, hit)
-            self._note_access(hit)
-            return self.series.get(hit)
+            self._note_access(hit, requested_name=name)
+            return dict.get(self.series, hit)
         return None
 
     # --- per-verdict synthetic tracking: which series did THIS module actually read? -------
     # `any_synthetic()` is bundle-level (trips if a synthetic series merely EXISTS), which
     # falsely flags a verdict that never touched it. These let the caller scope the synthetic
     # flag to what the module actually consumed.
-    def _note_access(self, key: str) -> None:
+    def _note_access(self, key: str, *, requested_name: str | None = None) -> None:
         acc = getattr(self, "_accessed", None)
         if acc is None:
             acc = set(); object.__setattr__(self, "_accessed", acc)
         acc.add(key)
+        records = getattr(self, "_access_records", None)
+        if records is None:
+            records = set(); object.__setattr__(self, "_access_records", records)
+        records.add((str(requested_name if requested_name is not None else key), str(key)))
 
     def reset_access(self) -> None:
         object.__setattr__(self, "_accessed", set())
+        object.__setattr__(self, "_access_records", set())
+
+    def access_records(self) -> list[dict[str, str]]:
+        """Return deterministic requested-to-canonical reads for this execution."""
+        return [
+            {"requested_name": requested, "resolved_key": resolved}
+            for requested, resolved in sorted(
+                getattr(self, "_access_records", None) or set()
+            )
+        ]
 
     def accessed_synthetic(self) -> bool:
         for k in (getattr(self, "_accessed", None) or set()):
-            v = self.series.get(k)
+            v = dict.get(self.series, k)
             if isinstance(v, Series) and getattr(v, "provenance", "") == "synthetic":
                 return True
         return False
 
     def provenance_summary(self) -> dict:
         out = {}
-        for k, v in self.series.items():
+        for k, v in dict.items(self.series):
             if isinstance(v, Series):
                 lo, hi, n = v.coverage
                 out[k] = {"provenance": v.provenance, "from": lo, "to": hi, "n": n, "note": v.note}
@@ -163,9 +232,14 @@ class DataBundle:
                 out[k] = {"provenance": "unavailable", "reason": v.reason}
         return out
 
+    def access_provenance(self) -> dict[str, str]:
+        """Frozen authorization metadata for receipts and replay artifacts."""
+        return {"data_access_mode": self.data_access_mode,
+                "reserve_manifest_hash": self.reserve_manifest_hash}
+
     def any_synthetic(self) -> bool:
         return any(isinstance(v, Series) and v.provenance == "synthetic"
-                   for v in self.series.values())
+                   for v in dict.values(self.series))
 
     def granularity_warnings(self, expected: str = "daily") -> list[dict]:
         """Advisory: report any available series whose inferred sampling frequency does not match
@@ -174,7 +248,7 @@ class DataBundle:
         fail-open (a series whose frequency cannot be inferred is never flagged)."""
         from .granularity import check_granularity
         out = []
-        for k, v in self.series.items():
+        for k, v in dict.items(self.series):
             if isinstance(v, Series) and getattr(v, "data", None) is not None:
                 chk = check_granularity(v.data, expected=expected)
                 if not chk["ok"]:

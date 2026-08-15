@@ -30,10 +30,24 @@ def buildable_spec(series: str = "stress_signal") -> dict:
         "series": [series],
         "params": {"window": 20, "slow_window": 60},
         "param_grid": {"window": [10, 20, 40], "slow_window": [40, 60, 120]},
-        "conditioning": "lag(liquidity_stress, 1) > threshold",
+        # Audit T-2: conditioning is not executable on ANY path (legacy included) -- a
+        # fixture claiming it must be refused, so the admission-mechanics fixtures declare none.
+        "conditioning": None,
         "entry_exit": "enter when signal > 1; exit after horizon or signal <= 0",
         "horizon": "1d",
     }
+
+
+def test_legacy_shaped_candidate_with_conditioning_is_refused():
+    """Audit T-2: the legacy migration branch (series-list shape) must not exempt a candidate
+    from the conditioning refusal -- conditioning is inexecutable on every path."""
+    from penrose import synthesize
+
+    spec = buildable_spec()
+    spec["conditioning"] = "lag(liquidity_stress, 1) > threshold"
+    ok, reason = synthesize._reconstructability({"spec": spec}, None)
+    assert ok is False
+    assert "unsupported_semantics: conditioning" in reason
 
 
 def planted_concepts() -> list[dict]:
@@ -164,7 +178,8 @@ def test_normalize_admits_grounded_candidate():
         "inspired_by": [mechanism["node_id"]],
         "falsifier": "no OOS lift after conditioning",
         "spec": buildable_spec(),
-    }], {"nodes": graph["nodes"]})
+    }], {"nodes": graph["nodes"]},
+        {"series": ["stress_signal"], "catalog_available": True})
 
     assert normalized[0]["grounded"] is True
     assert normalized[0]["admitted"] is True
@@ -216,12 +231,24 @@ def test_normalize_rejects_duplicate():
         "falsifier": "no OOS lift",
         "spec": buildable_spec(),
     }]
-    _claims, normalized = normalize("hypothesis-recovery", raw, {"nodes": graph["nodes"]})
+    _claims, normalized = normalize(
+        "hypothesis-recovery", raw, {"nodes": graph["nodes"]},
+        {"series": ["stress_signal"], "catalog_available": True})
 
     assert normalized[0]["admitted"] is True
     assert normalized[1]["grounded"] is True
     assert normalized[1]["duplicate_in_run"] is True
     assert normalized[1]["admitted"] is False
+
+
+def test_release_calibration_declares_its_capability_snapshot():
+    """The offline release calibration must remain valid under fail-closed admission."""
+    from scripts.calibration_hypothesis_creation import grounding_check, recovery_check
+
+    recovered, graph, mechanism = recovery_check()
+
+    assert recovered is True
+    assert grounding_check(graph, mechanism) is True
 
 
 def test_llm_synthesizer_grounds_in_planted_principle(tmp_path, monkeypatch):
@@ -246,6 +273,7 @@ def test_llm_synthesizer_grounds_in_planted_principle(tmp_path, monkeypatch):
             "epoch_id": "reserve-2024",
             "start": "2024-01-01",
             "end": "2024-12-31",
+            "min_effective_obs": config.DSR_DECISION["min_oos_bars"],
             "data_domains": ["reserved-holdout"],
             "datasets": ["reserved-holdout"],
         }],

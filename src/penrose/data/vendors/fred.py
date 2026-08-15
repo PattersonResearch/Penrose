@@ -4,7 +4,7 @@ BYO model: set `FRED_API_KEY` (free from https://fredaccount.stlouisfed.org/apik
 With no key, every FRED series is simply UNAVAILABLE — fail-open, never a crash.
 
 This is the one CERTIFIED adapter in the framework: it is wired against the live
-FRED HTTP API and verified by a key-gated integration test (tests/test_vendors.py)
+FRED HTTP API and verified by a key-gated integration test
 that fetches a known series (DGS10, the 10y treasury) and asserts a non-empty
 Series. With no key the test skips cleanly.
 

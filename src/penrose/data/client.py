@@ -1,37 +1,133 @@
 """Data client (v1, no separate service yet).
 
-Prefers live venues; falls back to a clearly-tagged synthetic generator when
-live history is too shallow or unreachable. Every series carries provenance so a
-verdict built on synthetic data is never mistaken for one built on real fills.
+Prefers live venues. Synthetic catalog substitutions are opt-in, so an
+unconfigured real-data catalog routes required series to needs_data instead of
+producing a synthetic-backed verdict.
 
 Live sources attempted:
   * BTC daily close  -> Binance public klines (no key, reliable)
   * Kalshi macro      -> elections.kalshi.com candlesticks (best-effort; shallow)
   * BTC implied vol   -> Deribit DVOL (best-effort)
 
-The synthetic generator is an EDGE-FREE fallback plus a volatility risk premium;
-any edge found on the fallback macro series is a bug.
+The synthetic generator is an EDGE-FREE calibration fallback plus a volatility
+risk premium; any edge found on the fallback macro series is a bug.
 """
 from __future__ import annotations
 
 import json
 import sys
+import urllib.error
 import urllib.request
 from datetime import datetime, timezone
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
 from .contract import Series, Unavailable, DataBundle
+from ..failures import DataUnavailable
+from ..data_access import (
+    DataAccessAuthority,
+    ReserveDataBoundaryError,
+    active_data_access,
+    authorized_datetime_mask,
+)
 
 WINDOW = ("2023-01-01", "2026-03-31")          # the paper's sample
 _SEED = 20260618
 
 
+def _active_access(*, context=None, access=None) -> DataAccessAuthority:
+    """Select one frozen authority; ordinary callers only get development."""
+    if access is not None:
+        return active_data_access(access)
+    if context is not None:
+        candidate = getattr(context, "data_access", None)
+        if not isinstance(candidate, DataAccessAuthority):
+            raise TypeError("runtime context has no valid data access authority")
+        return active_data_access(candidate)
+    return active_data_access()
+
+
+def _timestamp_index(data) -> pd.DatetimeIndex:
+    index = getattr(data, "index", None)
+    if not isinstance(index, pd.DatetimeIndex):
+        raise ReserveDataBoundaryError("reserve-protected data must have a DatetimeIndex")
+    return index.tz_localize("UTC") if index.tz is None else index.tz_convert("UTC")
+
+
+def _authorized_mask(index: pd.DatetimeIndex, access: DataAccessAuthority) -> np.ndarray:
+    return authorized_datetime_mask(index, access)
+
+
+def _clip_to_authorized_view(value, access: DataAccessAuthority):
+    """Return a contract copy containing only rows readable under ``access``."""
+    if not isinstance(value, Series) or value.data is None:
+        return value
+    data = value.data.copy()
+    index = _timestamp_index(data)
+    if not index.equals(data.index):
+        data.index = index
+    data = data.loc[_authorized_mask(index, access)].copy()
+    return Series(value.name, data, value.provenance, value.unit,
+                  available=value.available, note=value.note)
+
+
+def _insert_authorized(bundle: DataBundle, name: str, value, *, access=None):
+    """The sole client insertion gate: clip before a contract enters a bundle."""
+    authority = access or getattr(bundle, "_data_access_authority", None)
+    authority = authority or DataAccessAuthority.development()
+    value = _clip_to_authorized_view(value, authority)
+    bundle.series[name] = value
+    return value
+
+
+def _reseal_bundle(bundle: DataBundle, *, access=None) -> None:
+    """Fail closed when a loader bypassed the insertion gate."""
+    authority = access or getattr(bundle, "_data_access_authority", None)
+    authority = authority or DataAccessAuthority.development()
+    for name, value in dict.items(bundle.series):
+        if not isinstance(value, Series) or value.data is None:
+            continue
+        if not np.all(_authorized_mask(_timestamp_index(value.data), authority)):
+            raise ReserveDataBoundaryError(
+                f"series {name!r} contains rows outside the {authority.mode} data view")
+
+
+def _catalog_alias_metadata_failure(catalog, name: str) -> str | None:
+    """Return a definitive alias metadata failure, or None.
+
+    Guard infrastructure is fail-open; only confirmed unsound aliases are
+    withheld from the bundle.
+    """
+    try:
+        from .alias_validation import runtime_alias_metadata_failure
+        return runtime_alias_metadata_failure(catalog, name)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _catalog_loader_available() -> bool:
+    """Whether the resolved data directory has the loader contract we can import."""
+    try:
+        from .. import config
+        return (Path(config.DATA_DIR) / "loader.py").is_file()
+    except Exception:  # noqa: BLE001 - catalog discovery must fail open
+        return False
+
+
 def _http_json(url: str, timeout: int = 20):
     req = urllib.request.Request(url, headers={"User-Agent": "penrose/0.1"})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        return json.loads(r.read().decode())
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return json.loads(r.read().decode())
+    except (json.JSONDecodeError, OSError, TimeoutError, UnicodeError,
+            urllib.error.URLError) as exc:
+        raise DataUnavailable(
+            "The requested provider series is unavailable.",
+            audit_detail={"url": url, "error": exc},
+            cause=exc,
+        ) from exc
 
 
 # --------------------------------------------------------------------------- #
@@ -79,7 +175,10 @@ def _binance_btc_daily(start: str, end: str) -> Series | Unavailable:
             if s is not None and len(s) > 200:
                 s = s[~s.index.duplicated()].sort_index()
                 return Series("btc_price", s, name, "USD", note=f"{len(s)} daily closes")
-        except Exception:  # noqa: BLE001
+        except (DataUnavailable, AttributeError, IndexError, KeyError, TypeError, ValueError):
+            # A malformed/short provider row (IndexError on c[4]/r[4]) means the
+            # series is unusable -> data-unavailable; degrade to needs_data rather
+            # than let it escape fetch_bundle and fail the whole run.
             continue
     return Unavailable("btc_price", "no US-accessible daily BTC source returned >200 closes")
 
@@ -103,8 +202,10 @@ def _deribit_dvol_daily(start: str, end: str) -> Series | Unavailable:
         iv = iv.resample("1D").last().dropna()
         return Series("btc_implied_vol", iv, "deribit-live", "annualized_vol_frac",
                       note=f"{len(iv)} DVOL closes")
-    except Exception as e:  # noqa: BLE001
-        return Unavailable("btc_implied_vol", f"deribit fetch failed: {e}")
+    except (DataUnavailable, AttributeError, IndexError, KeyError, TypeError, ValueError):
+        # A malformed/short DVOL row (IndexError on d[4]) is unusable data ->
+        # needs_data, never an escaped whole-run engine_error.
+        return Unavailable("btc_implied_vol", "deribit provider series unavailable")
 
 
 # --------------------------------------------------------------------------- #
@@ -191,21 +292,30 @@ def _synthetic_bundle(start: str, end: str, btc_close: pd.Series | None) -> dict
     }
 
 
-def _kalshi_signal(name: str, start: str, end: str) -> "Series | None":
+def _kalshi_signal(name: str, start: str, end: str, *, access=None) -> "Series | None":
     """Load the REAL Kalshi macro |Δvw| signal from the local data catalog (config.DATA_DIR,
     set via PENROSE_DATA_DIR), clipped to the requested window. Returns None if the catalog/file
-    is unavailable or too short, so the caller falls back to the synthetic generator (and tags
-    provenance honestly). This is the one pre-collected series with no free live API; everything
-    else uses keyless live venues or a keyed vendor adapter."""
+    is unavailable or too short, so the caller either uses an opt-in synthetic substitution or
+    marks the series unavailable. This is the one pre-collected series with no free live API;
+    everything else uses keyless live venues or a keyed vendor adapter."""
     from .. import config
     dd = str(config.DATA_DIR)
+    if not _catalog_loader_available():
+        return None
     try:
         if dd not in sys.path:
             sys.path.insert(0, dd)
         import loader as catalog
+        alias_failure = _catalog_alias_metadata_failure(catalog, name)
+        if alias_failure:
+            print(f"[penrose] WARNING: real catalog series '{name}' withheld: {alias_failure}",
+                  file=sys.stderr)
+            return None
         r = catalog.load_series(name)
-    except Exception as e:  # noqa: BLE001 — a bad reference must never crash the bundle
-        print(f"[penrose] WARNING: real catalog series '{name}' failed to load: {e}",
+    except (AttributeError, DataUnavailable, ImportError, KeyError, OSError,
+            TypeError, ValueError) as exc:
+        print(f"[penrose] WARNING: real catalog series '{name}' failed to load: "
+              f"{type(exc).__name__}",
               file=sys.stderr)
         return None
     if r is None:
@@ -220,17 +330,29 @@ def _kalshi_signal(name: str, start: str, end: str) -> "Series | None":
     if len(s) < 30:                       # too little real history to backtest -> use synthetic
         return None
     s.name = name
-    return Series(name, s, prov, "abs_prob_change",
-                  note=f"REAL Kalshi |Δvw| macro signal (catalog:{name})")
+    return _clip_to_authorized_view(
+        Series(name, s, prov, "abs_prob_change",
+               note=f"REAL Kalshi |Δvw| macro signal (catalog:{name})"),
+        access or DataAccessAuthority.development(),
+    )
 
 
-def fetch_bundle(start: str = WINDOW[0], end: str = WINDOW[1]) -> DataBundle:
-    """Assemble the bundle the macro_vol module needs, real-where-cheap, synthetic
-    elsewhere, every piece tagged with provenance."""
-    bundle = DataBundle(requested_window=(start, end))
+def fetch_bundle(start: str = WINDOW[0], end: str = WINDOW[1], *, context=None,
+                 access: DataAccessAuthority | None = None) -> DataBundle:
+    """Assemble the bundle the macro_vol module needs, real-where-cheap, every
+    piece tagged with provenance."""
+    authority = _active_access(context=context, access=access)
+    bundle = DataBundle(requested_window=(start, end), data_access_mode=authority.mode,
+                        reserve_manifest_hash=authority.manifest_hash)
+    object.__setattr__(bundle, "_data_access_authority", authority)
+    from .. import config
+    catalog_loader_available = _catalog_loader_available()
+    if not catalog_loader_available:
+        print("[penrose] no local data catalog found; catalog series are unavailable — "
+              "set PENROSE_DATA_DIR to enable them", file=sys.stderr)
 
     btc = _binance_btc_daily(start, end)
-    bundle.series["btc_price"] = btc
+    btc = _insert_authorized(bundle, "btc_price", btc, access=authority)
     btc_close = btc.data if isinstance(btc, Series) else None
 
     syn = _synthetic_bundle(start, end, btc_close)
@@ -238,33 +360,56 @@ def fetch_bundle(start: str = WINDOW[0], end: str = WINDOW[1]) -> DataBundle:
     # synthetic generator only when no real history is available. This removes the synthetic
     # tag from any verdict whose module reads the macro signal where real data now exists.
     for _nm in ("kxfed_signal", "kxrecssnber_signal"):
-        _real = _kalshi_signal(_nm, start, end)
+        _real = _kalshi_signal(_nm, start, end, access=authority)
         if _real is not None:
-            bundle.series[_nm] = _real
-        else:
+            _insert_authorized(bundle, _nm, _real, access=authority)
+        elif getattr(config, "ALLOW_SYNTHETIC", False):
             print(f"[penrose] WARNING: real catalog series '{_nm}' unavailable — "
-                  "substituting EDGE-FREE synthetic (verdicts will be provisional)",
+                  "substituting EDGE-FREE synthetic because PENROSE_ALLOW_SYNTHETIC=1 "
+                  "(verdicts will be provisional)",
                   file=sys.stderr)
             bundle.fallback_substitutions.append(_nm)
-            bundle.series[_nm] = syn[_nm]
+            _insert_authorized(bundle, _nm, syn[_nm], access=authority)
+        else:
+            if catalog_loader_available:
+                print(f"[penrose] WARNING: real catalog series '{_nm}' unavailable — "
+                      "PENROSE_ALLOW_SYNTHETIC is not set; marking series UNAVAILABLE",
+                      file=sys.stderr)
+            _insert_authorized(bundle, _nm, Unavailable(
+                _nm,
+                "real catalog series unavailable; set PENROSE_DATA_DIR to a catalog "
+                "or PENROSE_ALLOW_SYNTHETIC=1 for synthetic calibration fallback",
+            ), access=authority)
     rv = syn["btc_realized_vol_5d"]
     if btc_close is not None:
         rv.provenance = f"{btc.provenance.split('-')[0]}-derived"   # match real price source
-    bundle.series["btc_realized_vol_5d"] = rv
+    _insert_authorized(bundle, "btc_realized_vol_5d", rv, access=authority)
 
-    dvol = _deribit_dvol_daily(start, end)
+    dvol = _clip_to_authorized_view(_deribit_dvol_daily(start, end), authority)
     if isinstance(dvol, Series) and dvol.coverage[2] >= 200:
-        bundle.series["btc_implied_vol"] = dvol
-    else:
-        bundle.series["btc_implied_vol"] = syn["btc_implied_vol_syn"]
+        _insert_authorized(bundle, "btc_implied_vol", dvol, access=authority)
+    elif getattr(config, "ALLOW_SYNTHETIC", False):
+        # F-1: same opt-in discipline as the kalshi catalog series — only substitute EDGE-FREE
+        # synthetic implied vol when explicitly allowed, else the claim routes to needs_data.
+        print("[penrose] WARNING: Deribit DVOL unavailable/short — substituting EDGE-FREE synthetic "
+              "btc_implied_vol because PENROSE_ALLOW_SYNTHETIC=1 (verdicts will be provisional)",
+              file=sys.stderr)
+        _insert_authorized(bundle, "btc_implied_vol", syn["btc_implied_vol_syn"], access=authority)
         bundle.fallback_substitutions.append("btc_implied_vol")
         if isinstance(dvol, Unavailable):
             bundle.series["btc_implied_vol"].note += f" (deribit fallback: {dvol.reason})"
+    else:
+        reason = dvol.reason if isinstance(dvol, Unavailable) else "Deribit DVOL unavailable or < 200 days"
+        _insert_authorized(bundle, "btc_implied_vol", Unavailable(
+            "btc_implied_vol",
+            f"{reason}; set PENROSE_ALLOW_SYNTHETIC=1 for synthetic calibration fallback",
+        ), access=authority)
 
     _add_catalog_series(bundle)          # real series via the optional local data catalog
     _add_databento_series(bundle)        # BYO point-in-time market data (if the user configured it)
     _add_regime_series(bundle)           # pre-registered point-in-time vol/trend regime labels
     _add_vendor_series(bundle)           # BYO data-vendor adapters (FRED + skeletons), fail-open
+    _reseal_bundle(bundle, access=authority)
     return bundle
 
 
@@ -304,11 +449,12 @@ def resolve_missing_series(bundle: DataBundle, name: str, *, spec=None):
     prov = res.get("provenance") or "auto_source"
     ser = Series(name, s, prov, res.get("unit", ""),
                  note=f"auto_source:{'cache' if res.get('cached') else 'fetch'}:{prov}")
-    bundle.series[name] = ser
+    ser = _insert_authorized(bundle, name, ser)
+    _reseal_bundle(bundle)
     return ser
 
 
-def _add_vendor_series(bundle: DataBundle) -> None:
+def _add_vendor_series(bundle: DataBundle, *, access=None) -> None:
     """Fold every ENABLED data-vendor adapter's configured series into the bundle.
     BYO + fail-open: no key / no package / broken vendor -> the series is simply
     absent (honest needs_data downstream), never a crash. Each series carries
@@ -316,12 +462,13 @@ def _add_vendor_series(bundle: DataBundle) -> None:
     never break a run."""
     try:
         from .vendors import add_vendor_series
-        add_vendor_series(bundle)
+        add_vendor_series(bundle, insert=lambda name, value: _insert_authorized(
+            bundle, name, value, access=access))
     except Exception:  # noqa: BLE001 — vendor framework must never crash fetch_bundle
         return
 
 
-def _add_regime_series(bundle: DataBundle) -> None:
+def _add_regime_series(bundle: DataBundle, *, access=None) -> None:
     """Add PRE-REGISTERED, point-in-time market-regime LABEL series to the bundle so any module —
     including a sandboxed auto-implemented one — can CONDITION on a regime via `bundle.get(...)`
     like any other series, WITHOUT importing penrose (the sandbox forbids it) and without fitting
@@ -348,10 +495,11 @@ def _add_regime_series(bundle: DataBundle) -> None:
         except Exception:  # noqa: BLE001
             continue
         if lab is not None and len(lab) >= 40:
-            bundle.series[key] = Series(key, lab, f"{src}-regime-pit", "regime_label", note=desc)
+            _insert_authorized(bundle, key, Series(
+                key, lab, f"{src}-regime-pit", "regime_label", note=desc), access=access)
 
 
-def _add_databento_series(bundle: DataBundle) -> None:
+def _add_databento_series(bundle: DataBundle, *, access=None) -> None:
     """Fold the user's configured Databento series (config.DATABENTO_SERIES) into the bundle.
     BYO + fail-open: no key / no package / no entitlement -> the series is simply absent
     (honest needs_data downstream), never a crash. Cached so re-runs don't re-bill."""
@@ -379,15 +527,17 @@ def _add_databento_series(bundle: DataBundle) -> None:
         if r is None:
             continue
         s, prov = r
-        bundle.series[name] = Series(name, s, prov, "", note=f"databento:{name}")
+        _insert_authorized(bundle, name, Series(name, s, prov, "", note=f"databento:{name}"), access=access)
 
 
-def _add_catalog_series(bundle: DataBundle) -> None:
+def _add_catalog_series(bundle: DataBundle, *, access=None) -> None:
     """Add every series from the optional local data catalog (config.DATA_DIR, set via
     PENROSE_DATA_DIR) to the bundle, so auto-implemented modules can request real
     SOL/LINK/funding/weather/etc. Never overrides a series penrose already populated; silently
     skips if the catalog or a referenced file is missing (the module just sees data_unavailable)."""
     from .. import config
+    if not _catalog_loader_available():
+        return
     dd = str(config.DATA_DIR)
     try:
         if dd not in sys.path:
@@ -402,6 +552,11 @@ def _add_catalog_series(bundle: DataBundle) -> None:
         if name in bundle.series:
             continue
         try:
+            alias_failure = _catalog_alias_metadata_failure(catalog, name)
+            if alias_failure:
+                print(f"[penrose] WARNING: catalog series '{name}' withheld: {alias_failure}",
+                      file=sys.stderr)
+                continue
             r = catalog.load_series(name)
         except Exception as e:  # noqa: BLE001
             print(f"[penrose] WARNING: catalog series '{name}' failed to load: {e}",
@@ -417,4 +572,4 @@ def _add_catalog_series(bundle: DataBundle) -> None:
         # every series in the bundle shares one tz convention (matches _kalshi_signal).
         if getattr(s.index, "tz", None) is None:
             s.index = s.index.tz_localize("UTC")
-        bundle.series[name] = Series(name, s, prov, "", note=f"catalog:{name}")
+        _insert_authorized(bundle, name, Series(name, s, prov, "", note=f"catalog:{name}"), access=access)

@@ -135,6 +135,18 @@ def _exit_stage(decision: Any, rec: dict | None) -> str:
         return "P7"
     if verdict == "pending_module":
         return "P6"
+    if verdict == "needs_implementer":
+        return "P6"
+    if verdict == "proxy_provisional":
+        return "P8"
+    if verdict == "duplicate":
+        return "P5"
+    if verdict == "rejected_unfalsifiable":
+        return "P3"
+    if verdict == "rejected_infeasible":
+        return "P4"
+    if verdict == "needs_kind_review":
+        return "P3_kind_routing"
     if verdict == "needs_review":
         if "P6_variable_coverage" in _stage_keys(rec):
             return "P6_variable_coverage"
@@ -151,6 +163,8 @@ def _exit_stage(decision: Any, rec: dict | None) -> str:
             return "P7"
         return stage or "engine_error"
     if verdict == "kill":
+        # Preserve truthful stage attribution for legacy pre-D1 ledger rows. New screening
+        # decisions use the explicit rejected_* verdicts above and cannot mint a kill.
         return {
             "unfalsifiable": "P3",
             "fee_curve": "P4",
@@ -259,14 +273,23 @@ def load_trace_rows(traces_path: Path, decisions_path: Path) -> tuple[list[dict]
         return traces, str(traces_path)
     decisions = read_jsonl(decisions_path)
     if decisions:
-        return [trace_from_decision_row(row) for row in decisions], str(decisions_path)
+        # W1 (learning-integrity work order): dedup to the latest live row per decision_id via the
+        # canonical reader (skips supersession markers / superseded rows), so a batch re-run — which
+        # appends a new same-id row instead of a marker (append-then-supersede) — does not double-count
+        # in triage/verdicts/dashboard. This used to be a bespoke dedup implemented here; it now shares
+        # the one canonical implementation with learning.py's aggregation readers (mirrors
+        # has_live_decision's latest-per-id keying, which stays its own independent implementation).
+        from .decisions_io import latest_live_decisions
+        live = latest_live_decisions(decisions_path)
+        return [trace_from_decision_row(row) for row in live], str(decisions_path)
     return [], ""
 
 
 def triage_report(rows: list[dict], *, top: int = 15, source: str | None = None) -> dict:
     filtered = [
         row for row in rows
-        if not source or str(row.get("source_id") or "") == str(source)
+        if row.get("verdict") != "duplicate"
+        and (not source or str(row.get("source_id") or "") == str(source))
     ]
     verdict_counts = Counter(str(row.get("verdict") or "unknown") for row in filtered)
     stage_counts = Counter(str(row.get("exit_stage") or "unknown") for row in filtered)

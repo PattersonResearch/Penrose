@@ -14,6 +14,22 @@ describe_brief(name: str) -> str
 
 The typed reference is `penrose.data.loader_protocol.CatalogLoaderProtocol`.
 
+When `PENROSE_DATA_DIR` is unset, the catalog directory defaults to the repository-local `data/`.
+Run `make init` to create a valid empty `data/catalog.yaml`, then follow `data/README.md` to populate
+it. For one migration release, Penrose warns and uses the old sibling `../penrose-data` only when the
+repo-local catalog is absent or invalid and the sibling has a valid catalog. Set `PENROSE_DATA_DIR`
+or move that catalog into `data/`; the sibling fallback will be removed in the next breaking release.
+
+When `PENROSE_DATA_DIR` is unset, points at the wrong directory, or a catalog-only series cannot be
+delivered, Penrose marks that series `Unavailable` and dependent claims route to `needs_data`.
+Synthetic substitution is opt-in for calibration/dev runs only:
+
+```bash
+PENROSE_ALLOW_SYNTHETIC=1
+```
+
+Leave `PENROSE_ALLOW_SYNTHETIC` unset or `0` for real adjudication.
+
 ## Series Shape
 
 `load_series()` returns `(series, provenance)` or `None` if the series cannot be delivered. The series
@@ -30,6 +46,20 @@ unsupported names. Do not fabricate fallback values in a loader.
 
 There is no OHLC or bar primitive in this catalog seam. OHLC is four scalar daily series by convention:
 `asset_open`, `asset_high`, `asset_low`, and `asset_close`.
+
+## Cleaned-data vintage & the sentry loader
+
+Vendor bad prints, including zero or near-zero futures prices, must be repaired before serving as a
+versioned, content-addressed **derived cleaned artifact**. Preserve and hash the raw bytes, write and
+hash the cleaned bytes actually served, and record the deterministic repair in a manifest. The repair
+must be causal: it may use only information available at or before the repaired observation, never
+future data.
+
+The serve-time loader is a non-mutating **sentry**. It validates the cleaned artifact and flags residual
+anomalies loudly; it never repairs, substitutes, clips, or fabricates values while loading. This
+reconciles the no-fallback rule above with data cleaning: a repair belongs in a new derived vintage,
+not in the loader. A loader that silently repairs is a loader that disagrees with its own hash, because
+the catalog's `artifact_sha256` would no longer describe the bytes actually served.
 
 ## Intraday Data
 

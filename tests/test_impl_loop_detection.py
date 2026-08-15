@@ -46,6 +46,12 @@ def _install_validation_fakes(tmp_path, monkeypatch, validation_results):
     monkeypatch.setattr(config, "AUTO_MODULES", tmp_path / "modules" / "_auto")
     monkeypatch.setattr(config, "FIDELITY_CHECK", False)
     monkeypatch.setattr(config, "IMPL_NO_PROGRESS_LIMIT", 2)
+    # The implementer now ships disabled (empty chain); these tests exercise the single-backend
+    # self-correction loop, so opt into exactly one configured backend.
+    monkeypatch.setitem(config.LLM_ROLES, "module_implementer", [
+        {"provider": "openai_compat", "model": "test-implementer",
+         "reasoning_effort": "", "max_attempts": 3},
+    ])
 
     gen_calls = []
     validation_calls = []
@@ -98,8 +104,84 @@ def test_same_failure_signature_short_circuits_to_needs_review(tmp_path, monkeyp
     assert "auto-impl made no progress: 2 attempts" in out["reason"]
     assert out["no_progress"]["attempts_tried"] == 2
     assert out["no_progress"]["consecutive_attempts"] == 2
+    assert out["auto_impl"]["attempts"] == 2
+    assert out["auto_impl"]["note"]
+    assert {"model", "provider", "reasoning_effort"} <= set(out["auto_impl"])
     assert len(gen_calls) == 2
     assert len(validation_calls) == 2
+
+
+def _configure_two_backends(monkeypatch):
+    from penrose import config
+
+    monkeypatch.setitem(config.LLM_ROLES, "module_implementer", [
+        {"provider": "codex", "model": "stuck", "reasoning_effort": "high",
+         "max_attempts": 3},
+        {"provider": "openai_compat", "model": "fallback", "reasoning_effort": "high",
+         "max_attempts": 3},
+    ])
+
+
+def test_no_progress_advances_to_successful_fallback(tmp_path, monkeypatch):
+    from penrose.pipeline import impl_gen
+
+    gen_calls, validation_calls = _install_validation_fakes(
+        tmp_path,
+        monkeypatch,
+        [
+            "data gate rejected: missing 12 rows from btc_spot_daily",
+            "data gate rejected: missing 49 rows from btc_spot_daily",
+            True,
+        ],
+    )
+    _configure_two_backends(monkeypatch)
+
+    out = impl_gen.try_implement(_spec(), _claim(), bundle=object(), cost_frac=0.001,
+                                 use_llm=True, max_attempts=3)
+
+    assert out["ok"] is True
+    assert out["attempts"] == 3
+    assert len(gen_calls) == 3
+    assert len(validation_calls) == 3
+    attempts = out["implementation"]["attempts"]
+    assert [row["backend_index"] for row in attempts] == [1, 1, 2]
+    assert attempts[1]["outcome"] == "abandoned_no_progress"
+    assert attempts[1]["no_progress"]["consecutive_attempts"] == 2
+    assert out["implementation"]["selected_backend"]["backend_index"] == 2
+
+
+def test_all_backends_no_progress_returns_needs_review(tmp_path, monkeypatch):
+    from penrose.pipeline import impl_gen
+
+    gen_calls, validation_calls = _install_validation_fakes(
+        tmp_path,
+        monkeypatch,
+        [
+            "data gate rejected: missing 12 rows from btc_spot_daily",
+            "data gate rejected: missing 49 rows from btc_spot_daily",
+            "generated net has 12 non-datetime rows",
+            "generated net has 49 non-datetime rows",
+        ],
+    )
+    _configure_two_backends(monkeypatch)
+
+    out = impl_gen.try_implement(_spec(), _claim(), bundle=object(), cost_frac=0.001,
+                                 use_llm=True, max_attempts=3)
+
+    assert out["ok"] is False
+    assert out["needs_review"] is True
+    assert out["attempts"] == 4
+    assert len(gen_calls) == 4
+    assert len(validation_calls) == 4
+    attempts = out["implementation"]["attempts"]
+    assert [row["backend_index"] for row in attempts] == [1, 1, 2, 2]
+    assert [attempts[index]["outcome"] for index in (1, 3)] == [
+        "abandoned_no_progress",
+        "terminal_no_progress",
+    ]
+    assert all(attempts[index]["no_progress"]["consecutive_attempts"] == 2
+               for index in (1, 3))
+    assert out["no_progress"]["attempts_tried"] == 4
 
 
 def test_different_failure_signatures_run_to_normal_bound(tmp_path, monkeypatch):
@@ -121,6 +203,9 @@ def test_different_failure_signatures_run_to_normal_bound(tmp_path, monkeypatch)
     assert out["ok"] is False
     assert not out.get("needs_review")
     assert out["reason"].startswith("validation failed after 3 attempts")
+    assert out["auto_impl"]["attempts"] == 3
+    assert out["auto_impl"]["note"]
+    assert {"model", "provider", "reasoning_effort"} <= set(out["auto_impl"])
     assert len(gen_calls) == 3
     assert len(validation_calls) == 3
 

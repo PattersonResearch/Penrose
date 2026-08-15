@@ -3,18 +3,11 @@ from pathlib import Path
 
 import pandas as pd
 
+import conftest
+
 
 def _isolate_run_outputs(runmod, monkeypatch, tmp_path) -> None:
-    monkeypatch.setattr(runmod.config, "ROOT", tmp_path)
-    monkeypatch.setattr(runmod.config, "ARCHIVES", tmp_path / "archives")
-    monkeypatch.setattr(runmod.config, "PROCESSED_PAPERS", tmp_path / "processed.json")
-    monkeypatch.setattr(runmod.config, "REVIEW_QUEUE", tmp_path / "review_queue.jsonl")
-    monkeypatch.setattr(runmod.config, "DATA_REQUESTS", tmp_path / "data_requests.jsonl")
-    monkeypatch.setattr(runmod.config, "DECISIONS_LOG", tmp_path / "decisions.jsonl")
-    monkeypatch.setattr(runmod.config, "ANALYSIS_INDEX", tmp_path / "analysis.jsonl")
-    monkeypatch.setattr(runmod.config, "REPORTS", tmp_path / "reports")
-    monkeypatch.setattr(runmod.config, "LIVE_JSON", tmp_path / "live.json")
-    monkeypatch.setattr(runmod.config, "PROGRESS_JSON", tmp_path / "progress.json")
+    conftest.apply_isolated_outputs(monkeypatch, tmp_path)
     monkeypatch.setattr(runmod.config, "MODULES", tmp_path / "modules")
 
 
@@ -50,7 +43,7 @@ def _run_single_claim(tmp_path, monkeypatch, module, *, patch_backtest=True):
             "dsr": 0.1, "psr": 0.1, "n_oos": 3, "bars_per_year": 252.0,
             "three_fold": {}, "bootstrap": {}, "permutation": {}, "regime": {},
         })
-    monkeypatch.setattr(runmod.stages, "p8_verdict", lambda claim, bt, holdout, synthetic: Decision(
+    monkeypatch.setattr(runmod.stages, "p8_verdict", lambda claim, bt, holdout, synthetic, *, module=None, trace=None: Decision(
         decision_id=f"{claim.claim_id}-d1", claim_id=claim.claim_id,
         verdict="watch", kill_reason=None, rationale="unit verdict", metrics={}))
     monkeypatch.setattr(runmod.stages, "propose_principle", lambda decisions: None)
@@ -118,6 +111,31 @@ def test_module_data_unavailable_still_routes_needs_data(tmp_path, monkeypatch):
     assert out["decisions"][0]["verdict"] == "needs_data"
     req = json.loads((tmp_path / "data_requests.jsonl").read_text().splitlines()[-1])
     assert req["missing_series"] == ["eth_spot_daily"]
+
+
+def test_p3_llm_429_routes_engine_error_and_marks_degraded(tmp_path, monkeypatch):
+    from penrose.data.contract import DataBundle
+    from penrose.pipeline import run as runmod
+
+    _isolate_run_outputs(runmod, monkeypatch, tmp_path)
+    paper = tmp_path / "paper.md"
+    paper.write_text("Unit signal predicts one-day returns.")
+    monkeypatch.setattr(runmod.extract, "classify_claim",
+                        lambda claim: (_ for _ in ()).throw(RuntimeError("LLM HTTP 429: Rate limit")))
+    monkeypatch.setattr(runmod.extract, "classify_claim_stub",
+                        lambda claim: (_ for _ in ()).throw(AssertionError("stub must not be used")))
+    monkeypatch.setattr(runmod.stages, "propose_principle", lambda decisions: None)
+    monkeypatch.setattr(runmod, "write_report", lambda *a, **k: tmp_path / "report.md")
+
+    out = runmod.run_source(
+        paper, use_llm=True, claims_override=[_claim()],
+        bundle_override=DataBundle(requested_window=("2024-01-01", "2024-01-03")),
+        force=True,
+    )
+
+    assert out["degraded_llm"] is True
+    assert out["decisions"][0]["verdict"] == "engine_error"
+    assert "P3 LLM transient failure" in out["claims"][0]["stages"]["P8"]["stage"]
 
 
 def test_backtest_exception_routes_engine_error_not_needs_data(tmp_path, monkeypatch):

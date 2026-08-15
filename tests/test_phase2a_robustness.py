@@ -3,12 +3,14 @@ import json
 import types
 from pathlib import Path
 
+from penrose.pipeline import decisions
+
 
 def test_append_jsonl_creates_missing_dirs(tmp_path):
-    from penrose.pipeline.run import _append_jsonl
+    from penrose.pipeline.decisions import _append_scientific_jsonl
 
     out = tmp_path / "missing" / "nested" / "rows.jsonl"
-    _append_jsonl(out, {"ok": True})
+    _append_scientific_jsonl(out, {"ok": True})
 
     assert out.exists()
     assert json.loads(out.read_text().strip()) == {"ok": True}
@@ -147,7 +149,7 @@ def test_rerun_supersedes_same_source_decisions_only(tmp_path, monkeypatch):
                                          "three_fold": {}, "bootstrap": {}, "permutation": {},
                                          "regime": {}})
     monkeypatch.setattr(runmod.stages, "p8_verdict",
-                        lambda claim, bt, holdout, synthetic: Decision(
+                        lambda claim, bt, holdout, synthetic, *, module=None, trace=None: Decision(
                             decision_id=f"{claim.claim_id}-d1",
                             claim_id=claim.claim_id,
                             verdict="watch",
@@ -157,7 +159,7 @@ def test_rerun_supersedes_same_source_decisions_only(tmp_path, monkeypatch):
                         ))
     monkeypatch.setattr(runmod.charts, "render_backtest_chart", lambda *a, **k: "")
 
-    runmod._append_jsonl(config.DECISIONS_LOG, {
+    decisions._append_scientific_jsonl(config.DECISIONS_LOG, {
         "decision_id": "other-c1-d1",
         "claim_id": "other-c1",
         "source_id": "other_source",
@@ -220,7 +222,7 @@ def test_crash_before_completion_preserves_prior_decision_rows(tmp_path, monkeyp
         "run_id": "old-run",
         "verdict": "watch",
     }
-    runmod._append_jsonl(config.DECISIONS_LOG, prior)
+    decisions._append_scientific_jsonl(config.DECISIONS_LOG, prior)
     claim = Claim(
         claim_id="crash_source-c1",
         statement="unit claim",
@@ -233,7 +235,7 @@ def test_crash_before_completion_preserves_prior_decision_rows(tmp_path, monkeyp
         applicable_strategy_class="unit_class",
     )
     monkeypatch.setattr(runmod.dataclient, "fetch_bundle",
-                        lambda: (_ for _ in ()).throw(RuntimeError("bundle exploded")))
+                        lambda **_kw: (_ for _ in ()).throw(RuntimeError("bundle exploded")))
 
     try:
         runmod.run_source(paper, use_llm=False, claims_override=[claim], force=True)
@@ -259,9 +261,9 @@ def test_decision_supersede_never_writes_or_replaces_the_file(tmp_path, monkeypa
 
     path = tmp_path / "decisions.jsonl"
     monkeypatch.setattr(config, "DECISIONS_LOG", path)
-    runmod._append_jsonl(path, {"decision_id": "source-c1-d1", "claim_id": "source-c1",
+    decisions._append_scientific_jsonl(path, {"decision_id": "source-c1-d1", "claim_id": "source-c1",
                                 "source_id": "source", "run_id": "old", "verdict": "kill"})
-    runmod._append_jsonl(path, {"decision_id": "other-c1-d1", "claim_id": "other-c1",
+    decisions._append_scientific_jsonl(path, {"decision_id": "other-c1-d1", "claim_id": "other-c1",
                                 "source_id": "other", "run_id": "old", "verdict": "kill"})
 
     original_write_text = Path.write_text
@@ -280,7 +282,7 @@ def test_decision_supersede_never_writes_or_replaces_the_file(tmp_path, monkeypa
     monkeypatch.setattr(Path, "write_text", guarded_write_text)
     monkeypatch.setattr(Path, "replace", guarded_replace)
 
-    marked = runmod._supersede_decision_rows("source", "new")
+    marked = decisions._supersede_decision_rows("source", "new")
 
     rows = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
     assert marked == 1
@@ -290,8 +292,9 @@ def test_decision_supersede_never_writes_or_replaces_the_file(tmp_path, monkeypa
     assert any(row.get("decision_id") == "source-c1-d1" and row.get("verdict") == "superseded"
               for row in rows)
     assert any(row["source_id"] == "other" for row in rows)
-    source = inspect.getsource(runmod._supersede_decision_rows)
-    assert "fcntl.flock" in source
+    source = inspect.getsource(decisions._supersede_decision_rows)
+    assert "_legacy_scientific_artifact_lock" in source
+    assert "storage.locked_append" in source
     assert "path.write_text(" not in source and "path.replace(" not in source
 
 
@@ -309,11 +312,11 @@ def test_legacy_decision_without_source_id_is_superseded_by_claim_prefix(tmp_pat
     row2 = {"claim_id": "legacy_source-c1", "source_id": "legacy_source",
            "run_id": "new", "verdict": "watch"}
     row3 = {"claim_id": "other_source-c1", "verdict": "kill"}
-    runmod._append_jsonl(path, row1)
-    runmod._append_jsonl(path, row2)
-    runmod._append_jsonl(path, row3)
+    decisions._append_scientific_jsonl(path, row1)
+    decisions._append_scientific_jsonl(path, row2)
+    decisions._append_scientific_jsonl(path, row3)
 
-    marked = runmod._supersede_decision_rows("legacy_source", "new")
+    marked = decisions._supersede_decision_rows("legacy_source", "new")
 
     rows = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
     # nothing removed, nothing rewritten -- all three original lines preserved verbatim
@@ -383,7 +386,7 @@ def test_fidelity_timeout_records_unknown_and_run_continues(tmp_path, monkeypatc
                                          "three_fold": {}, "bootstrap": {}, "permutation": {},
                                          "regime": {}})
     monkeypatch.setattr(runmod.stages, "p8_verdict",
-                        lambda claim, bt, holdout, synthetic: Decision(
+                        lambda claim, bt, holdout, synthetic, *, module=None, trace=None: Decision(
                             decision_id=f"{claim.claim_id}-d1",
                             claim_id=claim.claim_id,
                             verdict="research-supported",
@@ -411,6 +414,7 @@ def test_fidelity_timeout_records_unknown_and_run_continues(tmp_path, monkeypatc
     assert out["decisions"] == [{
         "claim_id": "fidelity_timeout-c1",
         "verdict": "watch",
+        "execution_evidence": "modeled",
         "kill_reason": None,
     }]
     rows = [json.loads(line) for line in config.DECISIONS_LOG.read_text().splitlines()
@@ -447,6 +451,17 @@ def test_max_claims_limits_processed_claims(tmp_path, monkeypatch):
               "Max claims", "", applicable_strategy_class="missing")
         for i in range(3)
     ]
+    for claim_id in ("max_claims-c0", "max_claims-c1"):
+        decisions._append_scientific_jsonl(
+            config.DECISIONS_LOG,
+            {
+                "decision_id": f"{claim_id}-d1",
+                "claim_id": claim_id,
+                "source_id": "max_claims",
+                "run_id": "prior-run",
+                "verdict": "kill",
+            },
+        )
 
     out = runmod.run_source(
         paper, use_llm=False, claims_override=claims, bundle_override=_TinyBundle(), max_claims=1)
@@ -456,5 +471,22 @@ def test_max_claims_limits_processed_claims(tmp_path, monkeypatch):
     assert out["decisions"] == [{
         "claim_id": "max_claims-c0",
         "verdict": "pending_module",
+        "execution_evidence": "modeled",
         "kill_reason": None,
     }]
+    rows = [
+        json.loads(line)
+        for line in config.DECISIONS_LOG.read_text().splitlines()
+        if line.strip()
+    ]
+    assert not any(
+        row.get("claim_id") == "max_claims-c1"
+        and row.get("verdict") == "superseded"
+        for row in rows
+    )
+    assert any(
+        row.get("claim_id") == "max_claims-c1"
+        and row.get("run_id") == "prior-run"
+        and row.get("verdict") == "kill"
+        for row in rows
+    )

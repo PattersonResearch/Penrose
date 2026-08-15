@@ -1,6 +1,6 @@
 # A Power-Aware Evidence Standard for Empirical Investment-Performance Claims
 
-**Working preprint — not peer reviewed**
+**Working preprint - not peer reviewed**
 
 **Author:** Charles Patterson · Patterson Research  
 **Contact:** charles.s.patterson@gmail.com  
@@ -19,7 +19,7 @@ We define evidence levels for reproduced, statistically supported, economically 
 
 **JEL classification:** C12, C18, C52, G11, G12, G14
 
-**Code and artifact availability.** A conforming reference implementation, Penrose, is open source at https://github.com/PattersonResearch/Penrose (v0.2.0). The keyless core reproduces its calibration controls and a deterministic process-conditional worked example without an API key or external data; the application figures cited in §9 additionally require external datasets documented in the release and should be rerun from a frozen public artifact.
+**Code and artifact availability.** A conforming reference implementation, Penrose (v1.0.0), is open source at https://github.com/PattersonResearch/Penrose. The keyless core reproduces its calibration controls and a deterministic process-conditional worked example without an API key or external data. Version 1.0 realizes the four evidence dimensions of §4 as executable gates — including transaction-cost provenance, a single-use locked evaluation reserve, and per-claim reproducibility receipts — and, by design, contains no optimizer or portfolio-construction stage. The application figures cited in §9 were produced by earlier prototype runs that predate this release; they require external datasets documented in the release and should be rerun from a frozen public artifact before publication.
 
 ---
 
@@ -70,7 +70,7 @@ This paper contributes:
 
 ### 1.2 Status of the proposal and evidence
 
-FPES is presently a proposed standard, not an adopted academic rule. The definitions and requirements below are normative proposals. The empirical results in Section 9 are preliminary illustrations produced by a prototype evaluation system. They have not yet been independently replicated, and repository materials identify required reruns and unresolved validation work. No claim in this manuscript should be read as evidence that FPES already has calibrated field-wide error rates.
+FPES is presently a proposed standard, not an adopted academic rule. The definitions and requirements below are normative proposals. The reference implementation (Penrose) has reached a v1.0.0 release, but the empirical results in Section 9 are preliminary illustrations produced by earlier prototype runs that predate v1.0.0. They have not yet been independently replicated or re-run under the v1.0.0 release, and repository materials identify required reruns and unresolved validation work. No claim in this manuscript should be read as evidence that FPES already has calibrated field-wide error rates.
 
 ---
 
@@ -238,11 +238,11 @@ Tolerance must be tied to numerical precision, stochastic estimation, or samplin
 
 | State | Meaning |
 |---|---|
-| A0 — Not assessable | Data, code, definition, or access is insufficient |
-| A1 — Cannot reproduce | Adequate materials were supplied, but the principal result cannot be regenerated |
-| A2 — Partially reproduced | Direction or broad result is recovered, but material discrepancies remain |
-| A3 — Reproduced within tolerance | Primary result and relevant sample are regenerated |
-| A4 — Reproduced from independent reconstruction | Result is recovered without relying on the authors' executable implementation |
+| A0 - Not assessable | Data, code, definition, or access is insufficient |
+| A1 - Cannot reproduce | Adequate materials were supplied, but the principal result cannot be regenerated |
+| A2 - Partially reproduced | Direction or broad result is recovered, but material discrepancies remain |
+| A3 - Reproduced within tolerance | Primary result and relevant sample are regenerated |
+| A4 - Reproduced from independent reconstruction | Result is recovered without relying on the authors' executable implementation |
 
 A1 is not equivalent to a statistical rejection of the economic claim. It states that the reported evidence cannot be established from the supplied materials.
 
@@ -393,7 +393,7 @@ The report must give the MDE in the same units as the claim whenever possible: m
 A negative statistical result is classified as:
 
 - **statistically unsupported** if the design had adequate power to detect \(\delta_{\mathrm{claim}}\) or \(\delta_{\mathrm{SEI}}\), yet the required support was absent; or
-- **inconclusive — underpowered** if the design could not reliably detect that effect.
+- **inconclusive - underpowered** if the design could not reliably detect that effect.
 
 A confidence interval that excludes economically meaningful effects can support a negative conclusion even if it includes zero. Conversely, a wide confidence interval containing both substantial positive and negative effects is inconclusive.
 
@@ -415,7 +415,7 @@ The relevant search may include the specification shown in a paper, all variants
 
 FPES therefore requires a **scope-sensitivity profile**.
 
-The consequence is concrete and can be exhibited on a single series. In the reference implementation, a deterministic worked example (`scripts/worked_example_process_conditional.py`) scores one byte-identical return series under two declared scopes — a single preregistered test, and selection of the best of 200 trials — holding the series, costs, and all non-deflation robustness gates fixed. The preregistered scope yields a surviving verdict; the best-of-200 scope yields a kill, on identical returns, with the deflated Sharpe alone crossing the threshold. The verdict is thus a function of the declared search, not of the return series in isolation. A conforming report that omits the search scope is therefore not merely incomplete; it is undefined, because the same evidence supports opposite conclusions under different scopes.
+The consequence is concrete and can be exhibited on a single series. In the reference implementation, a deterministic worked example (`scripts/worked_example_process_conditional.py`) scores one byte-identical return series under two declared scopes - a single preregistered test, and selection of the best of 200 trials - holding the series, costs, and all non-deflation robustness gates fixed. The preregistered scope yields a surviving verdict; the best-of-200 scope yields a kill, on identical returns, with the deflated Sharpe alone crossing the threshold. The verdict is thus a function of the declared search, not of the return series in isolation. A conforming report that omits the search scope is therefore not merely incomplete; it is undefined, because the same evidence supports opposite conclusions under different scopes.
 
 ### 6.2 Required scopes
 
@@ -480,7 +480,7 @@ FPES separates diagnostic states from positive evidence levels.
 | Not assessable | Required definition, data, code, access, or search information is insufficient |
 | Cannot reproduce | Adequate materials were supplied, but the reported result cannot be regenerated |
 | Structurally invalid | A design defect prevents estimation of the stated claim |
-| Inconclusive — underpowered | The valid evaluation cannot resolve the claimed or economically meaningful effect |
+| Inconclusive - underpowered | The valid evaluation cannot resolve the claimed or economically meaningful effect |
 | Statistically unsupported | The evaluation had adequate power, but required statistical support was absent |
 | Economically unsupported | Statistical support exists, but the effect does not survive implementation or benchmark requirements |
 
@@ -642,7 +642,7 @@ These are useful engineering controls, but they are not yet sufficient evidence 
 
 The prototype also reports an evaluation of 16 factors generated by an automated research system on a limited CSI300 panel. Fourteen were rejected under per-factor robustness evaluation, two remained in an intermediate state, and none survived full-search deflation. This is consistent with the selection problem FPES addresses, but it is not a field-level estimate: the sample is small, the time span is short, costs were not measured, and operational failures limited the generator run.
 
-A source-level review of that generator family (an open automated factor-mining agent built on a widely used quant-research library) is what motivates the standard's mandatory requirements rather than the prototype's particular numbers. The generator proposes candidates, has a model write and debug their code, and backtests each cumulative factor set — but it records no trial count in any significance calculation, applies no multiple-testing correction or deflated performance statistic, and re-scores the *same* fixed test segment on every iteration, so the model-selection signal is the test set itself. The underlying library, similarly, reports information-coefficient and return point estimates with no confidence intervals, no purged or embargoed cross-validation, and no single-use holdout. These are not isolated defects; they are the default posture of contemporary generate-and-backtest tooling. FPES is the response: requiring a preregistered search budget (Section 6), a single-use locked evaluation set, and power-aware non-results so that a candidate's apparent edge cannot be an unaccounted artifact of the search that produced it.
+A source-level review of that generator family (an open automated factor-mining agent built on a widely used quant-research library) is what motivates the standard's mandatory requirements rather than the prototype's particular numbers. The generator proposes candidates, has a model write and debug their code, and backtests each cumulative factor set - but it records no trial count in any significance calculation, applies no multiple-testing correction or deflated performance statistic, and re-scores the *same* fixed test segment on every iteration, so the model-selection signal is the test set itself. The underlying library, similarly, reports information-coefficient and return point estimates with no confidence intervals, no purged or embargoed cross-validation, and no single-use holdout. These are not isolated defects; they are the default posture of contemporary generate-and-backtest tooling. FPES is the response: requiring a preregistered search budget (Section 6), a single-use locked evaluation set, and power-aware non-results so that a candidate's apparent edge cannot be an unaccounted artifact of the search that produced it.
 
 ---
 

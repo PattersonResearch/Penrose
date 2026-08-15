@@ -135,3 +135,19 @@ def test_point_in_time_uses_trailing_regime_labels():
     labels_with_future = regime_lib.vol_regime(pd.concat([prices, future]), window=10, min_history=30)
 
     assert labels_with_future.loc[cutoff] == before
+
+
+def test_h001_aligns_naive_and_utc_regime_indexes_in_both_directions():
+    naive_idx = pd.date_range("2024-01-01", periods=260, freq="D")
+    aware_idx = naive_idx.tz_localize("UTC")
+    values = np.linspace(-0.002, 0.004, len(naive_idx))
+    label_values = np.where(np.arange(len(naive_idx)) < 130, "low_vol", "high_vol")
+
+    for net_idx, label_idx in ((naive_idx, aware_idx), (aware_idx, naive_idx)):
+        net = pd.Series(values, index=net_idx)
+        labels = pd.Series(label_values, index=label_idx)
+
+        result = R.regime_split(net, 252.0, extra_schemes={"vol_regime": labels})
+
+        assert set(result["schemes"]["vol_regime"]) == {"low_vol", "high_vol"}
+        assert "unknown" not in result["schemes"]["vol_regime"]

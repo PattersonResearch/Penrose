@@ -12,6 +12,8 @@ import pytest
 
 
 READ_ONLY = {
+    "assess_reproducibility",
+    "build_digest",
     "penrose_verdicts",
     "penrose_proposals",
     "penrose_principles",
@@ -202,3 +204,33 @@ def test_management_tools_fail_gracefully(monkeypatch):
     assert ms._run_claim(paper_path=None, claim=None)["ok"] is False
     assert ms._run_claim(paper_path="paper.pdf", claim={"statement": "x"})["ok"] is False
     assert ms._run_claim(claim={"statement": "x"}, max_claims=999)["ok"] is False
+
+
+def test_unknown_run_defect_is_safe_stable_engine_error(monkeypatch):
+    ms = importlib.import_module("penrose.mcp_server")
+    secret = "sk-" + "private-mcp-secret"
+
+    def bad_run_source(*args, **kwargs):
+        raise RuntimeError(f"failure at /private/tmp/claim.json with {secret}")
+
+    monkeypatch.setattr(ms, "views", object())
+    monkeypatch.setattr(ms, "run_source", bad_run_source)
+    monkeypatch.setattr(ms, "register_trials", lambda rows: None)
+
+    results = [
+        ms._run_claim(claim={"claim_id": "c1", "statement": "x"}, max_claims=1)
+        for _ in range(2)
+    ]
+    assert {result["routing_state"] for result in results} == {"engine_error"}
+    assert results[0]["correlation_id"] == results[1]["correlation_id"]
+    assert results[0]["correlation_id"].startswith("eng-")
+    assert secret not in str(results)
+    assert "/private/tmp/claim.json" not in str(results)
+
+
+def test_mcp_boundary_does_not_swallow_cancellation():
+    from concurrent.futures import CancelledError
+
+    ms = importlib.import_module("penrose.mcp_server")
+    with pytest.raises(CancelledError):
+        ms._boundary_error("mcp.unit", CancelledError())

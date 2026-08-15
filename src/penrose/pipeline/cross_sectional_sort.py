@@ -92,6 +92,7 @@ class CrossSectionalSortModule:
             returns, characteristic = load_cross_sectional_sort_panels(
                 self.spec,
                 self.spec.get("data_dir") or config.DATA_DIR,
+                access=getattr(bundle, "_data_access_authority", None),
             )
             n_buckets = _parse_n_buckets(self.spec.get("n_buckets") or self.spec.get("buckets"))
             rebalance = str(self.spec.get("rebalance") or "ME")

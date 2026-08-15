@@ -18,7 +18,7 @@ pip install -e .          # editable install; Penrose runs from the clone
 Confirm the install is sound before you trust any verdict it produces:
 
 ```bash
-python scripts/eval_suite.py           # must print 106/106 passed
+python scripts/eval_suite.py           # must exit 0
 python scripts/calibration_placebo.py  # placebo control: no no-edge signal may be certified
 ```
 
@@ -28,7 +28,7 @@ python scripts/calibration_placebo.py  # placebo control: no no-edge signal may 
 a source (paper, tweet, thesis, idea)
    -> 1. TRIAGE     is there a falsifiable, quantitative performance claim here?
    -> 2. FORMALIZE  write the structured Claim
-   -> 3. SUBMIT     penrose run --claims  /  run_source  /  the MCP tool
+   -> 3. SUBMIT     penrose run --paper <path> or penrose run --claims  /  run_source  /  the MCP tool
    -> 4. VERDICT    read the verdict, or the honest routing state
    -> 5. P9         a human, and only a human, promotes a survivor
 ```
@@ -43,10 +43,10 @@ Penrose referees claims about **investment performance**: an abnormal or risk-ad
 tradeable signal, a factor, a return predictability, a strategy edge. Before formalizing, decide which
 of three the source is:
 
-- **Formalizable** — a specific rule or strategy with (ideally) a stated metric. Go to step 2.
-- **In scope but under-specified** — a real performance idea missing the pieces needed to test it
+- **Formalizable** - a specific rule or strategy with (ideally) a stated metric. Go to step 2.
+- **In scope but under-specified** - a real performance idea missing the pieces needed to test it
   (rules, universe, metric). Send it back for specification; do not submit a vague claim.
-- **Out of scope** — commentary, a modeling or estimation improvement with no tradeable claim, market
+- **Out of scope** - commentary, a modeling or estimation improvement with no tradeable claim, market
   news, or pure theory. Do not submit; it will correctly come back `off_domain`.
 
 The scope gate is a **scope** check, not a data check: a claim is in scope even when Penrose lacks the
@@ -57,17 +57,17 @@ performance claim at all.
 
 Fill these fields (a `penrose.brain.Claim`, or an inline JSON object for the CLI or MCP):
 
-- `statement` — the precise, falsifiable performance claim, in one sentence.
-- `mechanism` — why it should work (the hypothesized edge).
-- `scope` — asset class, universe, and period the claim applies to.
-- `horizon` — decision frequency (`daily`, `intraday/5-minute`, `monthly`, ...). Be honest here: the
+- `statement` - the precise, falsifiable performance claim, in one sentence.
+- `mechanism` - why it should work (the hypothesized edge).
+- `scope` - asset class, universe, and period the claim applies to.
+- `horizon` - decision frequency (`daily`, `intraday/5-minute`, `monthly`, ...). Be honest here: the
   input-side granularity gate uses it, and a wrong-frequency test is silently invalid.
-- `claimed_metric_quote` — the number the source claims (Sharpe, return, IC), so the referee has a
+- `claimed_metric_quote` - the number the source claims (Sharpe, return, IC), so the referee has a
   target. If the source gives none, say so; the verdict is still meaningful.
-- `applicable_strategy_class` — a controlled-vocabulary class that routes the claim to a module.
-- `sample_period` (optional) — the source's own evaluation window `{start, end}`. When present, Penrose
+- `applicable_strategy_class` - a controlled-vocabulary class that routes the claim to a module.
+- `sample_period` (optional) - the source's own evaluation window `{start, end}`. When present, Penrose
   can require post-sample evidence before it trusts a survivor.
-- `expected_edge` (optional) — the claimed net edge per trade, so the fee gate can actually evaluate it.
+- `expected_edge` (optional) - the claimed net edge per trade, so the fee gate can actually evaluate it.
 
 ## 3. Submit
 
@@ -100,21 +100,23 @@ Penrose returns either a **verdict** or an honest **routing state**. Both are fe
 
 Verdicts (a real gated judgment on a real backtest):
 
-- `kill` — the claim did not survive falsification.
-- `underpowered` — the data could not resolve an edge of the claimed size. This is not a rejection, it
+- `kill` - the claim did not survive falsification.
+- `underpowered` - the data could not resolve an edge of the claimed size. This is not a rejection, it
   is an inconclusive, and it ships a resolution estimate (how much more data or breadth would settle it).
-- `watch` — survived the kill gates but not certified: borderline, or capped because costs are modeled
+- `watch` - survived the kill gates but not certified: borderline, or capped because costs are modeled
   rather than measured, or a generated hypothesis not yet independently confirmed. A provisional survivor.
-- `research-supported` — cleared the full stack, including the single-use locked holdout. It means
+- `research-supported` - cleared the full stack, including the single-use locked holdout. It means
   "survived falsification," not "profitable," and still requires human review.
 
 Routing states (an honest stop before a verdict):
 
-- `off_domain` — no tradeable performance claim (triage should catch this first).
-- `needs_data` — in scope, but the data is not held; it names exactly what is missing.
-- `pending_module` — a spec was generated but no trusted module exists yet.
-- `cannot_replicate` — a module was built, but the fidelity check judged it unfaithful to the claim.
-- `engine_error` — an internal failure; the claim was not tested. Route it to a human. Do not treat it
+- `off_domain` - no tradeable performance claim (triage should catch this first).
+- `needs_data` - in scope, but the data is not held; it names exactly what is missing.
+- `needs_implementer` - the current primary state when no trusted executor can implement the claim.
+- `pending_module` - legacy alias for an implementation still awaiting a trusted module or review.
+- `needs_kind_review` - the claim's coarse kind is ambiguous and must be resolved before adjudication.
+- `cannot_replicate` - a module was built, but the fidelity check judged it unfaithful to the claim.
+- `engine_error` - an internal failure; the claim was not tested. Route it to a human. Do not treat it
   as a data gap or a kill.
 
 Never fabricate a verdict, a number, or data. A routing state is the right answer when it is the true
@@ -133,10 +135,30 @@ python -m penrose.pipeline.p9_review approve <i> --approver <you>
 No agent surface (the CLI, the MCP, or a script) can cross P9. This is a hard boundary, not a
 convenience, and you must not try to route around it.
 
+**Every commit is a human act.** The read-only dashboard and Pennie (the embedded assistant) read
+everything and change nothing - Pennie *proposes*, only you *commit*. Opening a proposal in the
+dashboard's Action Required tab hands you the exact `p9_review` command above (keyed on the proposal's
+stable id) to run in your own terminal; the model has no path to execute it. The invariant is not
+"the dashboard is read-only" - it is that no model-controlled path holds commit authority.
+
+## Generation and confirmation archives
+
+Dream and synthesis runs keep `manifest.json` as the exact, create-once registration record.
+Later lifecycle snapshots live in the hash-linked `manifest_states/` chain; operators and tools
+must use Penrose's manifest loader rather than treating the frozen base file as the latest state.
+
+Confirmation shortlists, epoch checkpoints, and `confirmation.json` are exact create-once
+artifacts. New failure records are additive under
+`confirmation_failures/<epoch_id>/<sequence>-<sha256>.json`. Older
+`confirmation_failures/<epoch_id>.json` files remain valid historical artifacts and are never
+rewritten. An exact retry reuses the latest matching failure attempt so a directory-fsync
+uncertainty cannot create a duplicate record.
+
 ## The agent's contract
 
 - Formalize and submit faithfully; never fabricate data, a claim, or a verdict.
-- Treat `needs_data` / `pending_module` / `engine_error` as honest stops, not obstacles to route around.
+- Treat `needs_data` / `needs_implementer` / `needs_kind_review` / legacy `pending_module` /
+  `engine_error` as honest stops, not obstacles to route around.
 - Never cross P9. Promotion to the approved corpus is a human decision.
 
 ## Read-only inspection (safe to expose)
