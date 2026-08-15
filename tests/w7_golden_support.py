@@ -75,13 +75,18 @@ def install_frozen_runtime(monkeypatch, root: Path) -> None:
     monkeypatch.setattr(runmod, "_perf_counter", lambda: 100.0)
     monkeypatch.setattr(runmod, "_monotonic", lambda: 100.0)
     monkeypatch.setattr(runmod.uuid, "uuid4", lambda: _UUID())
-    monkeypatch.setattr(runmod, "platform_tuple", lambda: {
+    frozen_platform_tuple = lambda: {
         "os": "golden-os",
         "machine": "golden-machine",
         "python": "golden-python",
         "numpy": "golden-numpy",
         "pandas": "golden-pandas",
-    })
+    }
+    # `run.py` and `receipt.py` each bind their own `platform_tuple` name via
+    # `from ..audit import platform_tuple`, so freezing one does not freeze
+    # the other - every importer must be patched independently.
+    monkeypatch.setattr(runmod, "platform_tuple", frozen_platform_tuple)
+    monkeypatch.setattr(receipt, "platform_tuple", frozen_platform_tuple)
     monkeypatch.setattr(audit, "_now", lambda: FROZEN_NOW_MILLISECONDS)
     monkeypatch.setattr(source_archive, "_now", lambda: FROZEN_NOW_MILLISECONDS)
     monkeypatch.setattr(report, "_now", lambda: FROZEN_NOW_SECONDS)

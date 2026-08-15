@@ -19,12 +19,12 @@ GOLDEN_HASHES = {
     # Additive-only: verdict artifacts now record execution_evidence; statistical verdicts are unchanged.
     "loud-zero": "091aababa4ac423f95a6ac85a7c6edf4dcc3598afedf219ce5d867e3a661d2b8",
     # em-dash removal in vocabulary reason text (docs cleanup); screening verdict/logic unchanged.
-    "p3-kill": "07256b79c5148b460beafff9433c0901509a4b77131e50c2a8d31230750ddf0c",
-    "p3-inconsistent": "d0a6ee7205bd3bae99d9a6e5125efecf4b5f098feca4098df5de5b86c5788706",
+    "p3-kill": "5def9fc0527c6750581e287063050631ed323f15dc0144cfbe24f656d02a6bc3",
+    "p3-inconsistent": "22fafd9047fea5a07d6c40bb7f2fd780b05146a7fe5d4fb9ddf87851087c6059",
     # D2 adds the deterministic estimated feasibility row; the screening verdict is unchanged.
-    "p4-kill": "3d0409730b6adfb85ff3da1e845a226a056e412425b556ba4d6fff1e6cbde456",
-    "p5-duplicate": "bc6a8b3c0577eaa4ec4f2971f9a1ee0468369217340de50cdd9bf8e2a7489532",
-    "successful-p7-p8": "e65dbf9f0729a22e717f5d52d689330331b7d6b70bce1a259675e318e3288649",
+    "p4-kill": "586b58281cbe7b79b914c9f19b5af25ef5d1b2cebc7af7876161ceb1e6a96ff5",
+    "p5-duplicate": "193dacd3c4f0f1500382772318455c1f5e562972ef521c5ce069739bff50f48f",
+    "successful-p7-p8": "e1b7a23b6643b602c40ceb402fb5f85724a666e0c4e278056338946e5aedc6d9",
     # Receipt versions are pinned by install_frozen_runtime, keeping these byte-level
     # schema goldens independent of the installed Penrose release.
     # 2026-08-10: run.py:452 wired ReconstructionDeps.spec_backends to an empty tuple
@@ -36,32 +36,32 @@ GOLDEN_HASHES = {
     # unconditionally. Every golden below that reaches P6 spec generation embeds
     # backend/attempt metadata in its byte payload, so this re-baselines all of them;
     # captures[0] == captures[1] (in-run determinism) still holds for each.
-    "claim-type-matrix": "8b05e71fd18a81d807d296f4f088e3250890d24879a92a099d071f5c5115de83",
+    "claim-type-matrix": "9f2723dad942adb7538eb199a461f18c8062d72d269004a365bce39b13c867b0",
     # Additive-only: the no_oos_edge outcome now renders its canonical human sentence
     # instead of the generic unknown-kill-reason fallback.
-    "outcome-matrix": "70add2ed04cc2ac12a10259af45b20cc9f401a8cd7efddc77a9605023c789e5c",
+    "outcome-matrix": "b4f9ec0ea1bcb6d00f15836a4c3adf2191a8082c85f14c0bdfad49b3324b7c42",
     # Slice 6 (confirmation reserve): additive-only. Watch-survivor decision rows now persist the
     # frozen discovery Sharpe (holdout_sharpe/oos_sharpe/full_sharpe from decision.metrics) so the
     # confirmation firewall can read the effect it must power against. Verdicts/values are unchanged;
     # runs remain byte-reproducible (captures[0]==captures[1] holds) — only the persisted field is new.
-    "synthetic-fidelity-matrix": "c0f2fb303c23ffd3bbc31106ebb9e96752b0ed26efcc516567d56aca853d342b",
-    "exception-p3": "8e6561f388de610f8aaf09f42576b0b2e09e82cc3ec89ac46e3a629dde3eaca6",
-    "exception-p6": "c41ddd4315d9004dddc4de7c12e6896d35db5ae04427b78f1fa1c59ddeb95a73",
-    "exception-module": "49c90f7ed839210db8c0b42b2422fb272ae7ad62c4f3758b1d67e8b0f1a820f8",
-    "exception-p7": "29a39c4d9cc7ebc564593e55d6354d3eecc7d747fcd3e6417ec395d9f2ebe593",
-    "exception-p8": "2b9632ce173a0a86ea102532e4606631d1069a72edc3e369cab2831600e48cc1",
+    "synthetic-fidelity-matrix": "a84a7cd0182479ececf93afd752056576b4082e132a9fb714d5dde4a2d14eaba",
+    "exception-p3": "b4d2e21c8aa1bdaf622979269310abb3f2a864cec837d0780036e2c046f6e9f9",
+    "exception-p6": "83f34657c98f90ceabb467084f5d2833889416b61d78c52829a3318ca82c0c3f",
+    "exception-module": "24542090eaea1048358391ed5c29f4368049f9ecffe2b61c8bfeffc89f66e094",
+    "exception-p7": "0d6fc0050a300acbc64f2fdfae48f334e4da400a20b1e44f8a3f7431df4ac8ef",
+    "exception-p8": "4bdb94ff2dadf03e6011b14b9c2e2da5c9abe4449076840a0db1e32c67ac6a4a",
     "exception-fidelity-serial": "802ef2c1b272a70f6130414e83c7af9238577d40f8df76517fcc53149dfe2575",
     # Additive-only: the successful parallel sibling carries the same false field.
-    "exception-fidelity-parallel": "9b17aaeee4d632c0362d5d244c37435bc236e94d17fd7acc1740459d82efe808",
+    "exception-fidelity-parallel": "e04533d7e114d5a86086093dc3d11b890a6e2107e8dd9442afc32c3495bffbc2",
     "artifact-decisions": "db4bfbe69dfde0ecb310f5e39d25887c92104171deb5258abc9a14f944652c91",
     "artifact-review": "83ac682f7413730401449f5042712101ef676765f3f48e07998097c0878b0bad",
     "artifact-chart": "644282041569bb1f700ea3ddfab78aa10b27bad5f2631312c96e05ba4304cd77",
     "artifact-analysis": "dd2cd0c4418754f80b8cb23dc315b420def6467d89f2831079f7d14a9c839d9e",
     "artifact-report": "01da6b712844a15b3c96f93d77d4715f90884abb8121f9f9952701107b1950a4",
     "artifact-live": "ca26b6d29d99edcf0b87c23e7639231bb4a06d973713d81167bd4dcc8c9aed26",
-    "artifact-runs": "23184067b5dfd0e660b5b033862449c43850fc8bfeb908085b5f32bc545e8689",
-    "artifact-processed": "fd4ecfafa1a20547a2cdeb987af83df357c0b0e1e912361c27bb60c7efb7072d",
-    "idempotent-skip": "d5878ab8523b8da101ef1bd76bc4007c36353b59c0ef98a803852683e98c4fd9",
+    "artifact-runs": "228cc8296b516e2c508e8a9293774907c5d3c193390ec98fef4702fc36e19a02",
+    "artifact-processed": "06373647d537d655ef1412d57a9541eb770285103f01117c0fc8f4c5c22ee499",
+    "idempotent-skip": "214ad32b857be240ddd8a8e1fb333b2003f64693494ed107fd7800e9194bc293",
 }
 
 

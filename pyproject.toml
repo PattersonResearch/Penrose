@@ -17,9 +17,8 @@ authors = [{ name = "Charles Patterson", email = "charles.s.patterson@gmail.com"
 
 # REQUIRED core — the minimal set penrose needs to import and run on synthetic data with no key.
 dependencies = [
-    "numpy>=1.24,<2.5",
-    "pandas>=2.0,<3.0.4",   # 3.0.4 was yanked (datetime segfaults); 3.0.4/3.0.5 both break the
-                            # byte-reproducibility goldens vs. the validated 3.0.3
+    "numpy>=1.24",
+    "pandas>=2.0,!=3.0.4",  # 3.0.4 was yanked upstream for reported datetime segfaults
     "scipy>=1.9",           # norm.cdf/ppf for the deflated/probabilistic Sharpe (vendored stats)
     "pyarrow>=10",          # parquet: sandbox IPC + catalog series reads
     "pypdf>=4.0",           # P1: extract text from a paper PDF
